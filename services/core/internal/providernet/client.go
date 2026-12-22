@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -83,7 +84,7 @@ type Client struct {
 	active  int
 }
 
-// NewApproved constructs the only real transport. A missing or empty policy
+// NewApproved constructs the bounded HTTPS transport. A missing or empty policy
 // never creates a client which can contact a provider.
 func NewApproved(policy *EgressPolicy) (*Client, error) {
 	if policy == nil || len(policy.origins) == 0 || len(policy.denied) == 0 {
@@ -91,6 +92,15 @@ func NewApproved(policy *EgressPolicy) (*Client, error) {
 	}
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	return &Client{lookup: net.DefaultResolver.LookupNetIP, dial: dialer.DialContext, policy: policy}, nil
+}
+
+// NewApprovedSystemHTTPS uses the deployment's approved provider allowlist,
+// existing system resolver and trust roots. It is not a relay fallback.
+func NewApprovedSystemHTTPS(policy *EgressPolicy, publicIngress netip.Addr) (*Client, error) {
+	if policy == nil || !publicAddress(publicIngress) || !policy.blocksAddress(publicIngress) {
+		return nil, errEgressPolicy
+	}
+	return NewApproved(policy)
 }
 
 func (c *Client) begin(now time.Time) bool {

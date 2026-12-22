@@ -25,7 +25,7 @@ func ParseEgressPolicy(version, presetNames, deniedCIDRs string) (*EgressPolicy,
 		return nil, errEgressPolicy
 	}
 	presets, cidrs := strings.Split(presetNames, ","), strings.Split(deniedCIDRs, ",")
-	if len(presets) > 4 || len(cidrs) > 32 {
+	if len(presets) > len(providerCatalog) || len(cidrs) > 32 {
 		return nil, errEgressPolicy
 	}
 	policy := &EgressPolicy{origins: map[string]string{}, denied: make([]netip.Prefix, 0, len(cidrs))}

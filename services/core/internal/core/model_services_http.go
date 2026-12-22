@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
 	"strconv"
@@ -26,10 +27,16 @@ const (
 	maxModelServicesPerScope = 12
 	maxModelsPerService      = 32
 	maxModelRevision         = (1 << 53) - 1 // exact in browsers and stores
+	modelSystemHTTPS         = "system-https-v1"
 )
 
 type modelServiceNetwork interface {
 	Check(context.Context, providernet.Endpoint) (providernet.Connection, error)
+}
+
+type modelServiceOutbound interface {
+	modelServiceNetwork
+	modelInferenceNetwork
 }
 
 type modelServicesConfig struct {
@@ -50,6 +57,10 @@ func loadModelServicesConfig(accounts *accountSet, public bool) (*modelServicesC
 		}
 	}
 	activeOutbound := transport == "1" || inference == "1"
+	mode := os.Getenv("CORE_MODEL_SERVICES_TRANSPORT_MODE")
+	if mode != "" && (mode != modelSystemHTTPS || !activeOutbound) {
+		return nil, errors.New("invalid model service transport mode")
+	}
 	if enabled != "1" && activeOutbound {
 		return nil, errors.New("model service outbound access requires the registry")
 	}
@@ -69,6 +80,17 @@ func loadModelServicesConfig(accounts *accountSet, public bool) (*modelServicesC
 		return nil, errors.New("model services require verified public bearer accounts")
 	}
 	owner := os.Getenv("CORE_MODEL_SERVICES_PLATFORM_OWNER_USERNAME")
+	if mode == modelSystemHTTPS {
+		if owner != "" {
+			return nil, errors.New("system HTTPS is limited to personal model services")
+		}
+		for _, env := range os.Environ() {
+			name, value, _ := strings.Cut(env, "=")
+			if strings.HasPrefix(name, "CORE_MODEL_RELAY_") && value != "" {
+				return nil, errors.New("system HTTPS cannot be combined with model relay settings")
+			}
+		}
+	}
 	if owner != "" {
 		if _, ok := accounts.users[owner]; !ok {
 			return nil, errors.New("platform model service owner must be a file account")
@@ -80,7 +102,13 @@ func loadModelServicesConfig(accounts *accountSet, public bool) (*modelServicesC
 	}
 	cfg := &modelServicesConfig{cipher: cipher, platformOwner: owner, egress: egress}
 	if activeOutbound {
-		client, err := providernet.LoadCoreModelRelay(egress)
+		var client modelServiceOutbound
+		var err error
+		if mode == modelSystemHTTPS {
+			client, err = providernet.NewApprovedSystemHTTPS(egress, netip.MustParseAddr("43.142.18.248"))
+		} else {
+			client, err = providernet.LoadCoreModelRelay(egress)
+		}
 		if err != nil {
 			return nil, err
 		}

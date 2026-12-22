@@ -11,19 +11,31 @@ import (
 	"strings"
 )
 
+type providerProtocol string
+
+const protocolOpenAICompatible providerProtocol = "openai-compatible"
+
+type providerDefinition struct {
+	id, canonicalBase string
+	protocol          providerProtocol
+}
+
+// A deployment selects from these exact origins. Tenant input cannot add to
+// the catalog. An incompatible native API requires an adapter before approval.
+var providerCatalog = [...]providerDefinition{
+	{"openai", "https://api.openai.com/v1", protocolOpenAICompatible},
+	{"deepseek", "https://api.deepseek.com", protocolOpenAICompatible},
+	{"hops", "https://hopsapi.com/v1", protocolOpenAICompatible},
+	{"k1kn", "https://api.k1kn.com/openai/v1", protocolOpenAICompatible},
+}
+
 func fixedPresetBase(preset string) string {
-	switch preset {
-	case "openai":
-		return "https://api.openai.com/v1"
-	case "deepseek":
-		return "https://api.deepseek.com"
-	case "hops":
-		return "https://hopsapi.com/v1"
-	case "k1kn":
-		return "https://api.k1kn.com/openai/v1"
-	default:
-		return ""
+	for _, def := range providerCatalog {
+		if def.id == preset && def.protocol == protocolOpenAICompatible {
+			return def.canonicalBase
+		}
 	}
+	return ""
 }
 
 // ValidateEndpoint is pure registry address validation, not egress approval.
