@@ -273,14 +273,19 @@ func cudaCheckLaunchOrigin(path string, outerZone []byte) error {
 			return err
 		}
 	}
-	for _, item := range []struct {
+	type originItem struct {
 		name     string
 		required int
-	}{
+	}
+	items := []originItem{
 		{cudaOuterApp, outerMin}, {"local-media/aetherhub-media.exe", outerMin},
 		{"local-media/renderer/avatar.exe", outerMin}, {"local-media/voice/aetherhub-system-voice.exe", outerMin},
 		{"local-media/python/python.exe", max(3, outerMin)},
-	} {
+	}
+	if cudaNestedVoiceExecutable != "" {
+		items = append(items, originItem{cudaNestedVoiceExecutable, outerMin})
+	}
+	for _, item := range items {
 		onDisk := filepath.Join(filepath.Dir(path), filepath.FromSlash(item.name))
 		body, release, err := cudaReadOuterOrigin(onDisk)
 		if err != nil {

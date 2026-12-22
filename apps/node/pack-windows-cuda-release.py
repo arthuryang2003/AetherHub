@@ -29,6 +29,12 @@ engine/sidecar.py engine/upstream/LICENSE engine/upstream/avatars/base_avatar.py
 engine/upstream/registry.py engine/upstream/tts/base_tts.py engine/upstream/utils/image.py
 engine/upstream/utils/logger.py notes/NODE_SIDECAR.md notes/UPSTREAM.md renderer/avatar.exe
 voice/aetherhub-system-voice.exe""".split())
+TESTER_VOICE_RUNTIME = {"espeak-ng.exe", "espeak-ng-data/cmn_dict", "espeak-ng-data/en_dict", "espeak-ng-data/intonations",
+                        "espeak-ng-data/lang/gmw/en", "espeak-ng-data/lang/sit/cmn", "espeak-ng-data/phondata",
+                        "espeak-ng-data/phonindex", "espeak-ng-data/phontab"}
+TESTER_VOICE_ROOT = "voice/espeak-runtime/"
+TESTER_ESPEAK_NOTICES = {"notes/ESPEAK-" + name + ".txt" for name in ("COPYING", "COPYING.APACHE", "COPYING.BSD2", "COPYING.UCD")}
+TESTER_SEED = SEED | TESTER_ESPEAK_NOTICES | {TESTER_VOICE_ROOT + p for p in TESTER_VOICE_RUNTIME}
 INTERNAL_PINS = {
     "1d562d67b8d18b94e9ca670296dbdfbd39ca1161b5c9a9c0e0efa60079a36273",  # internal GUI
     "93c1c41d44702dbc1164b1a09940be7707349be230a812963d35b6c80a88d6f7",  # local-test GUI
@@ -93,6 +99,26 @@ def metadata_matches(go, path, env, tags):
     return expected.issubset(rows) and sum(row.startswith("\tbuild\t-tags=") for row in rows) == 1
 
 
+def _console_pe(body):
+    if len(body) < 64 or body[:2] != b"MZ":
+        return False
+    nt = struct.unpack_from("<I", body, 60)[0]
+    if nt < 64 or nt + 94 > len(body) or body[nt:nt+4] != b"PE\0\0":
+        return False
+    machine = struct.unpack_from("<H", body, nt + 4)[0]
+    optional_size, flags, magic = struct.unpack_from("<HHH", body, nt + 20)
+    return (machine == 0x8664 and 70 <= optional_size <= len(body) - nt - 24 and flags & 0x2002 == 2 and magic == 0x20B
+            and struct.unpack_from("<I", body, nt + 40)[0] != 0 and struct.unpack_from("<H", body, nt + 92)[0] == 3)
+
+
+def validate_tester_voice(files, seed):
+    adapter = files["media-kit/voice/aetherhub-system-voice.exe"]
+    engine = files["media-kit/" + TESTER_VOICE_ROOT + "espeak-ng.exe"]
+    witness = "".join(f"{seed[TESTER_VOICE_ROOT + p]}  {p}\n" for p in sorted(TESTER_VOICE_RUNTIME)).encode("ascii")
+    if not _console_pe(adapter) or not _console_pe(engine) or b"espeak-ng-cmn" not in adapter or witness not in adapter:
+        raise ValueError("tester voice must be the AMD64 eSpeak adapter pinned to the exact separate runtime")
+
+
 def assemble(args, *, unsigned_test=False):
     profile = "cuda-unsigned-test" if unsigned_test else "cuda"
     app = "AetherHubNode-CUDA-UnsignedTest.exe" if unsigned_test else APP
@@ -147,14 +173,15 @@ def assemble(args, *, unsigned_test=False):
     installed = inventory(active, a["active_files"])
     if not {"python/python.exe", "python/python313._pth", "python/python313.zip"}.issubset(installed):
         raise ValueError("active inventory lacks the required isolated Python runtime")
+    seed_paths = TESTER_SEED if unsigned_test else SEED
     seed_raw = exact_bytes(seed_dir / "seed.sha256", a["seed_sha256"], 8192)
-    seed = inventory(seed_raw, len(SEED))
-    if seed.keys() != SEED or any(installed.get(name) != digest for name, digest in seed.items()):
+    seed = inventory(seed_raw, len(seed_paths))
+    if seed.keys() != seed_paths or any(installed.get(name) != digest for name, digest in seed.items()):
         raise ValueError("seed paths and exact hashes must be present in the active inventory")
-    dirs = {parent for name in SEED for parent in _parent_names(name)}
+    dirs = {parent for name in seed_paths for parent in _parent_names(name)}
     for rel_dir in {""} | dirs:
         prefix = rel_dir + "/" if rel_dir else ""
-        expected = {p[len(prefix):] for p in dirs | SEED | {"seed.sha256"} if p.startswith(prefix) and "/" not in p[len(prefix):]}
+        expected = {p[len(prefix):] for p in dirs | seed_paths | {"seed.sha256"} if p.startswith(prefix) and "/" not in p[len(prefix):]}
         expect_directory(seed_dir / rel_dir, expected)
     manifest = dict(profile=profile, version=a["version"], terms_version=a["terms_version"], terms_sha256=a["terms_sha256"],
                     node_sha256=a["gui_sha256"], node_bytes=a["gui_bytes"], seed_sha256=a["seed_sha256"], active_sha256=a["active_sha256"])
@@ -164,7 +191,9 @@ def assemble(args, *, unsigned_test=False):
         files["media-kit/" + name] = exact_bytes(seed_dir / name, digest, 8 << 20)
     for name, digest in a["notices_sha256"].items():
         files["notices/" + name] = exact_bytes(notices / name, digest, 128 << 10)
-    if len(files) != 23 or sum(map(len, files.values())) > 28 << 20:
+    if unsigned_test:
+        validate_tester_voice(files, seed)
+    if len(files) != (36 if unsigned_test else 23) or sum(map(len, files.values())) > 28 << 20:
         raise ValueError("approved bytes exceed embedded inventory bounds")
 
     tool = Path(args.go).absolute()

@@ -165,6 +165,9 @@ func loadCUDASingleBundle(src fs.FS) (*cudaSingleBundle, error) {
 		b.files[name] = body
 		files = append(files, name)
 	}
+	if !cudaExactVoiceSeedOK(b.files) {
+		return nil, errCUDASingleBundle
+	}
 	for file, digest := range cudaNotices {
 		name := "notices/" + file
 		body, err := cudaReadEmbedded(src, name, 128<<10)

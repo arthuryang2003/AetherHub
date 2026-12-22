@@ -14,6 +14,7 @@ func maintainedSeedInventory() []string {
 		}
 	}
 	items = append(items, seedVoicePath)
+	items = append(items, maintainedExtraSeed...)
 	sort.Strings(items)
 	return items
 }

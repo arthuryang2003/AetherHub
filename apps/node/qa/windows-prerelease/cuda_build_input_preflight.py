@@ -55,6 +55,10 @@ DOWNLOADS = "official-downloads"
 EVIDENCE = "evidence"
 TESTER_DISTRIBUTION_POLICY = "active-registered-opt-in-v1"
 TESTER_DISTRIBUTION_EVIDENCE = "unsigned-active-registered-opt-in-distribution-approval.txt"
+ESPEAK_OFFICIAL_SOURCE_SHA256 = "bb4338102ff3b49a81423da8a1a158b420124b055b60fa76cfb4b18677130a23"
+CUDA_117_DEVICE_CODE_EULA_SHA256 = "b9ee12782ca117b887588d99ae1b8c24deb59105e05417fe28ffbd7a55896dd1"
+ESPEAK_SOURCE_FILES = {"espeak-ng-1.52.0.tar.gz": 24 << 20, "espeak-ng-build-changes.patch": 128 << 10,
+                      "espeak-ng-build-recipe.txt": 128 << 10}
 REVIEW_RECORDS = {"source-provenance.txt", "product-distribution-rights.txt",
                   "sapi-voice-and-relay-rights.txt", "renderer-model-media-rights.txt"}
 
@@ -79,11 +83,16 @@ def check_inputs(root, expected_index_sha256, expected_terms_sha256, expected_ve
     if (not release.DIGEST.fullmatch(expected_index_sha256) or not release.DIGEST.fullmatch(expected_terms_sha256) or
             not release.VERSION.fullmatch(expected_version) or not release.TERMS_VERSION.fullmatch(expected_terms_version)):
         raise ValueError("independent evidence and terms digests and exact version expectations are required")
-    root = _inventory(root, {release.TERMS, INDEX, DOWNLOADS, EVIDENCE})
+    root_names = {release.TERMS, INDEX, DOWNLOADS, EVIDENCE}
+    if unsigned_test:
+        root_names.update({"espeak-source", "cuda-device-code"})
+    root = _inventory(root, root_names)
     expected_assets = expected_asset_records()
     evidence_names = REVIEW_RECORDS | {row["license_evidence"] for row in expected_assets.values()}
     if unsigned_test:
-        evidence_names |= {TESTER_DISTRIBUTION_EVIDENCE}
+        evidence_names = (evidence_names - {"sapi-voice-and-relay-rights.txt"}) | {
+            TESTER_DISTRIBUTION_EVIDENCE, "espeak-voice-and-relay-rights.txt", "espeak-gpl-corresponding-source-and-notices.txt",
+            "cuda-device-code-license-and-notices.txt"}
     evidence = _inventory(root / EVIDENCE, evidence_names)
     downloads = _inventory(root / DOWNLOADS, {row["filename"] for row in expected_assets.values()})
     raw = release.read_regular(root / INDEX, 32 * 1024)
@@ -92,12 +101,26 @@ def check_inputs(root, expected_index_sha256, expected_terms_sha256, expected_ve
     index = release.strict_json(raw)
     fields = {"schema", "profile", "version", "terms_version", "terms_sha256", "official_assets", "evidence_sha256"}
     if unsigned_test:
-        fields.add("distribution_policy")
+        fields.update({"distribution_policy", "espeak_source_sha256"})
     if (type(index) is not dict or index.keys() != fields or type(index["schema"]) is not int or
             index["schema"] != schema or index["profile"] != profile or
             (unsigned_test and index["distribution_policy"] != TESTER_DISTRIBUTION_POLICY) or index["version"] != expected_version or
             index["terms_version"] != expected_terms_version or index["terms_sha256"] != expected_terms_sha256):
         raise ValueError("evidence index does not bind the expected CUDA candidate and terms")
+    if unsigned_test:
+        cuda_eula = _inventory(root / "cuda-device-code", {"CUDA-11.7-EULA.txt"})
+        if release.sha(release.read_regular(cuda_eula / "CUDA-11.7-EULA.txt", 256 << 10)) != CUDA_117_DEVICE_CODE_EULA_SHA256:
+            raise ValueError("exact CUDA Toolkit 11.7 device-code EULA is required for review")
+        corresponding = _inventory(root / "espeak-source", set(ESPEAK_SOURCE_FILES))
+        source_pins = index["espeak_source_sha256"]
+        if (type(source_pins) is not dict or source_pins.keys() != ESPEAK_SOURCE_FILES.keys() or
+                any(type(pin) is not str or not release.DIGEST.fullmatch(pin) for pin in source_pins.values()) or
+                source_pins["espeak-ng-1.52.0.tar.gz"] != ESPEAK_OFFICIAL_SOURCE_SHA256):
+            raise ValueError("exact eSpeak upstream source, corresponding build changes, and recipe are required")
+        for name, limit in ESPEAK_SOURCE_FILES.items():
+            payload = release.read_regular(corresponding / name, limit)
+            if release.sha(payload) != source_pins[name]:
+                raise ValueError(f"eSpeak corresponding source digest mismatch: {name}")
     assets = index["official_assets"]
     if assets != expected_assets or any(type(row["size_bytes"]) is not int for row in assets.values()):
         raise ValueError("official CUDA dependency names, URLs, sizes, digests, or evidence references changed")
@@ -124,7 +147,7 @@ def check_inputs(root, expected_index_sha256, expected_terms_sha256, expected_ve
         archive = release.read_regular(downloads / name, size)
         if len(archive) != size or release.sha(archive) != digest:
             raise ValueError(f"official dependency bytes mismatch: {name}")
-    _inventory(root, {release.TERMS, INDEX, DOWNLOADS, EVIDENCE})
+    _inventory(root, root_names)
     _inventory(evidence, evidence_names)
     _inventory(downloads, {row["filename"] for row in expected_assets.values()})
 

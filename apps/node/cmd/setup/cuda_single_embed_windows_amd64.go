@@ -19,7 +19,7 @@ func init() {
 		return
 	}
 	z, err := zip.NewReader(bytes.NewReader(cudaSingleArchive), int64(len(cudaSingleArchive)))
-	if err != nil || len(z.File) != 23 {
+	if err != nil || len(z.File) != cudaEmbeddedEntryCount {
 		return
 	}
 	var total uint64

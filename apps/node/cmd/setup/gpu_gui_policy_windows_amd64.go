@@ -27,7 +27,7 @@ func gpuSetupNotice() string {
 		version, _, _ := strings.Cut(afterName, "-")
 		fmt.Fprintf(&text, "%s\r\n版本：%s · %d 字节\r\nSHA-256: %s\r\n%s\r\n\r\n", a.name, version, a.size, a.sha, a.url)
 	}
-	text.WriteString("应用前置条件：兼容的 NVIDIA 驱动和 sm_86 GPU、所需的 .NET 运行时，以及本机 Windows SAPI 中文语音（zh-CN）。媒体安装需要系统已具备 VC++ v14 x64/UCRT。安装程序不下载或安装这些前置条件，不代您接受任何第三方条款，也不授予再分发许可。")
+	text.WriteString(cudaVoicePrerequisites)
 	return text.String()
 }
 
