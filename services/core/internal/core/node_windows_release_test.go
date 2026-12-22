@@ -15,20 +15,32 @@ import (
 const fixtureWindowsRoute = "/api/node/downloads/windows"
 
 func syntheticWindowsPE() []byte {
-	// A PE header fixture only, with no code. It is never saved for execution.
-	x := make([]byte, 128+24+240)
+	// Structurally backed PE fixture; the section contains only a test marker.
+	// This file is never executed and has no signature.
+	x := make([]byte, 1024)
 	put16 := func(at int, v uint16) { binary.LittleEndian.PutUint16(x[at:], v) }
 	put32 := func(at int, v uint32) { binary.LittleEndian.PutUint32(x[at:], v) }
 	copy(x, "MZ")
 	put32(60, 128)
 	copy(x[128:], "PE\x00\x00")
 	put16(132, 0x8664)
+	put16(134, 1)
 	put16(148, 240)
 	put16(150, 2)
 	put16(152, 0x20b)
 	put32(152+16, 4096)
+	put32(152+56, 8192)
+	put32(152+60, 512)
 	put16(152+68, 2)
 	put32(152+108, 16)
+	section := 152 + 240
+	copy(x[section:], ".text")
+	put32(section+8, 32)
+	put32(section+12, 4096)
+	put32(section+16, 512)
+	put32(section+20, 512)
+	put32(section+36, 0x60000020)
+	copy(x[512:], "STRUCTURAL TEST ONLY")
 	return x
 }
 
@@ -162,4 +174,66 @@ func TestPostgresWindowsReleaseConsentPersistsAndScopesDownload(t *testing.T) {
 	expect(t, req(f.h, "GET", fixtureWindowsRoute+"?token=bad", nil, "", a), 404)
 	expect(t, req(f.h, "DELETE", "/api/session", nil, "", a), 204)
 	expect(t, req(f.h, "GET", fixtureWindowsRoute, nil, "", a), 401)
+}
+
+func TestApprovedWindowsReleaseRejectsAmbiguousPinnedManifest(t *testing.T) {
+	root, _, _, _ := fixtureWindowsRelease(t)
+	path := filepath.Join(root, "manifest.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := strings.TrimSpace(string(raw))
+	for name, invalid := range map[string]string{
+		"case alias":           strings.Replace(valid, `"schema"`, `"SCHEMA"`, 1),
+		"escaped alias":        strings.Replace(valid, `"schema"`, `"sch\u0065ma"`, 1),
+		"duplicate":            valid[:len(valid)-1] + `,"schema":2}`,
+		"escaped duplicate":    valid[:len(valid)-1] + `,"sch\u0065ma":2}`,
+		"mixed case duplicate": valid[:len(valid)-1] + `,"Version":"0.3.0"}`,
+		"unknown":              valid[:len(valid)-1] + `,"artifact":"foo.exe"}`,
+		"missing":              strings.Replace(valid, `"schema":2,`, "", 1),
+		"null":                 strings.Replace(valid, `"schema":2`, `"schema":null`, 1),
+		"decimal":              strings.Replace(valid, `"schema":2`, `"schema":2.0`, 1),
+		"trailing object":      valid + `{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if invalid == valid {
+				t.Fatal("mutation did not change valid fixture")
+			}
+			if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadApprovedWindowsRelease(root, releaseSHA([]byte(invalid))); err == nil {
+				t.Fatal("accepted ambiguous manifest even though pin matched fixture")
+			}
+		})
+	}
+}
+
+func TestWindowsReleaseRejectsHollowAndNonfinalInputs(t *testing.T) {
+	good := syntheticWindowsPE()
+	if !isWindowsAMD64Installer(good) {
+		t.Fatal("rejected structurally backed fixture")
+	}
+	empty := bytes.Clone(good)
+	clear(empty[512:])
+	wrongSection := bytes.Clone(good)
+	clear(wrongSection[428:432])
+	for _, bad := range [][]byte{good[:392], good[:513], empty, wrongSection} {
+		if isWindowsAMD64Installer(bad) {
+			t.Fatal("accepted an installer with no valid file-backed executable entry")
+		}
+	}
+	for _, terms := range []string{"not approved for publication", "FOR INTERNAL TESTING", "禁止公开分发", "Draft terms", " \t\n", "a\x00b", "\xff"} {
+		if finalWindowsReleaseTerms([]byte(terms)) {
+			t.Fatalf("accepted non-final or invalid terms: %q", terms)
+		}
+	}
+	root, pin, _, _ := fixtureWindowsRelease(t)
+	if err := os.WriteFile(filepath.Join(root, "legacy.zip"), []byte("extra"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadApprovedWindowsRelease(root, pin); err == nil {
+		t.Fatal("accepted an extra release directory file")
+	}
 }

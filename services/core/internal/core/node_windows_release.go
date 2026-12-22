@@ -3,11 +3,12 @@ package core
 import (
 	"bytes"
 	"crypto/sha256"
-	"debug/pe"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,9 +18,11 @@ import (
 const windowsDownloadFilename = "aether-node-windows-amd64.exe"
 
 var (
-	windowsReleaseVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)
-	windowsTermsVersion   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
-	windowsReleaseDigest  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	windowsReleaseVersion  = regexp.MustCompile(`^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$`)
+	windowsTermsVersion    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
+	windowsReleaseDigest   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	windowsNonfinalVersion = regexp.MustCompile(`(?:^|[.-])(?:draft|internal|fixture|test)[0-9]*(?:[.-]|$)`)
+	windowsNonfinalTerms   = regexp.MustCompile(`(?m)not approved for (?:public )?(?:release|distribution|publication)|not for (?:public )?(?:release|distribution|publication)|internal[ -]only|for internal (?:use|testing)|internal (?:test|terms)|working draft|draft terms|terms draft|\(draft\)|\[draft\]|^[ \t#*_]*(?:draft|internal)[ \t#*_.:—-]*\r?$|\[release approval required\]|未批准发布|禁止公开分发|内部测试条款|条款草案|仅供内部`)
 )
 
 type windowsReleaseManifest struct {
@@ -37,6 +40,45 @@ func releaseSHA(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// encoding/json's default struct decoder accepts case-folded aliases and
+// overwrites repeated fields. Consume each exact key once before decoding.
+func decodeWindowsReleaseManifest(raw []byte, m *windowsReleaseManifest) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	fields := map[string]any{
+		"schema": &m.Schema, "version": &m.Version, "profile": &m.Profile,
+		"terms_version": &m.TermsVersion, "terms_sha256": &m.TermsSHA256,
+		"sha256": &m.SHA256, "size_bytes": &m.Size,
+	}
+	for dec.More() {
+		start := dec.InputOffset()
+		tok, err := dec.Token()
+		key, ok := tok.(string)
+		value, found := fields[key]
+		if err != nil || !ok || !found || bytes.IndexByte(raw[start:dec.InputOffset()], '\\') >= 0 {
+			return false
+		}
+		delete(fields, key)
+		var field json.RawMessage
+		if dec.Decode(&field) != nil || bytes.Equal(field, []byte("null")) || json.Unmarshal(field, value) != nil {
+			return false
+		}
+	}
+	tok, err := dec.Token()
+	return len(fields) == 0 && err == nil && tok == json.Delim('}') && errors.Is(dec.Decode(new(any)), io.EOF)
+}
+
+func finalWindowsReleaseTerms(raw []byte) bool {
+	return utf8.Valid(raw) && strings.TrimSpace(string(raw)) != "" &&
+		bytes.IndexFunc(raw, func(r rune) bool { return r < 32 && r != '\n' && r != '\r' && r != '\t' }) < 0 &&
+		!windowsNonfinalTerms.MatchString(strings.ToLower(string(raw)))
+}
+
 // Public distribution accepts only a separately approved manifest pin, an EXE,
 // and the exact final terms. The legacy ZIP reader is not used here.
 func loadApprovedWindowsRelease(root, approval string) (map[string]nodeArtifact, error) {
@@ -46,22 +88,25 @@ func loadApprovedWindowsRelease(root, approval string) (map[string]nodeArtifact,
 	if !filepath.IsAbs(root) || !windowsReleaseDigest.MatchString(approval) {
 		return nil, errors.New("approved Windows release needs absolute path and exact manifest pin")
 	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 3 || entries[0].Name() != windowsDownloadFilename ||
+		entries[1].Name() != "manifest.json" || entries[2].Name() != "windows-terms.txt" {
+		return nil, errors.New("unexpected Windows release directory inventory")
+	}
 	raw, err := readNodeArtifact(root, "manifest.json", 8192)
 	if err != nil || releaseSHA(raw) != approval {
 		return nil, errors.New("Windows release manifest not approved")
 	}
 	var m windowsReleaseManifest
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&m) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || m.Schema != 2 ||
+	if !decodeWindowsReleaseManifest(raw, &m) || m.Schema != 2 ||
 		!windowsReleaseVersion.MatchString(m.Version) || !windowsTermsVersion.MatchString(m.TermsVersion) ||
+		windowsNonfinalVersion.MatchString(m.TermsVersion) ||
 		(m.Profile != "base" && m.Profile != "cuda") || !windowsReleaseDigest.MatchString(m.SHA256) ||
 		!windowsReleaseDigest.MatchString(m.TermsSHA256) || m.Size < 1 || m.Size > nodeArtifactLimit {
 		return nil, errors.New("invalid approved Windows release manifest")
 	}
 	terms, err := readNodeArtifact(root, "windows-terms.txt", 32*1024)
-	if err != nil || len(terms) == 0 || !utf8.Valid(terms) || bytes.IndexByte(terms, 0) >= 0 ||
-		strings.Contains(string(terms), "NOT APPROVED FOR PUBLICATION") || releaseSHA(terms) != m.TermsSHA256 {
+	if err != nil || !finalWindowsReleaseTerms(terms) || releaseSHA(terms) != m.TermsSHA256 {
 		return nil, errors.New("Windows release terms are invalid or changed")
 	}
 	installer, err := readNodeArtifact(root, windowsDownloadFilename, nodeArtifactLimit)
@@ -76,16 +121,46 @@ func loadApprovedWindowsRelease(root, approval string) (map[string]nodeArtifact,
 	}}, nil
 }
 
+// Structural gate only: the entry point must have nonempty on-disk backing in
+// exactly one executable code section. This cannot establish signature or trust.
 func isWindowsAMD64Installer(raw []byte) bool {
 	if len(raw) < 64 || raw[0] != 'M' || raw[1] != 'Z' {
 		return false
 	}
-	f, err := pe.NewFile(bytes.NewReader(raw))
-	if err != nil {
+	u16 := func(at uint64) uint16 { return binary.LittleEndian.Uint16(raw[at:]) }
+	u32 := func(at uint64) uint64 { return uint64(binary.LittleEndian.Uint32(raw[at:])) }
+	length := uint64(len(raw))
+	nt := u32(60)
+	if nt < 64 || nt+24 > length || string(raw[nt:nt+4]) != "PE\x00\x00" {
 		return false
 	}
-	defer f.Close()
-	h, ok := f.OptionalHeader.(*pe.OptionalHeader64)
-	return ok && f.Machine == pe.IMAGE_FILE_MACHINE_AMD64 && f.Characteristics&pe.IMAGE_FILE_EXECUTABLE_IMAGE != 0 &&
-		f.Characteristics&pe.IMAGE_FILE_DLL == 0 && h.Subsystem == 2 && h.AddressOfEntryPoint != 0
+	count := uint64(u16(nt + 6))
+	optional, flags := uint64(u16(nt+20)), u16(nt+22)
+	opt := nt + 24
+	table := opt + optional
+	end := table + count*40
+	if u16(nt+4) != 0x8664 || count < 1 || count > 96 || flags&2 == 0 || flags&0x2000 != 0 ||
+		optional < 112 || end > length || u16(opt) != 0x20b || u16(opt+68) != 2 || u32(opt+108) > (optional-112)/8 {
+		return false
+	}
+	entry, image, headers := u32(opt+16), u32(opt+56), u32(opt+60)
+	if headers < end || headers > length || entry < headers || entry >= image {
+		return false
+	}
+	backing := 0
+	for offset := table; offset < end; offset += 40 {
+		vsize, addr, size, start := u32(offset+8), u32(offset+12), u32(offset+16), u32(offset+20)
+		if size != 0 && (start < headers || start+size > length) {
+			return false
+		}
+		if entry >= addr && entry < addr+max(vsize, size) {
+			delta := entry - addr
+			if u32(offset+36)&0x20000020 != 0x20000020 || delta >= size ||
+				(vsize != 0 && delta >= vsize) || bytes.Count(raw[start+delta:start+size], []byte{0}) == int(size-delta) {
+				return false
+			}
+			backing++
+		}
+	}
+	return backing == 1
 }
