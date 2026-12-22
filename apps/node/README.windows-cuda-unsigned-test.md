@@ -1,0 +1,24 @@
+# Windows CUDA unsigned opt-in test channel
+
+`cuda-unsigned-test` is a **restricted test channel**, not the signed Windows `cuda` or `base` channel. The separately branded installer and runtime remain unsigned, do not ask for elevated privileges, and neither suppress nor bypass Windows security policy. If Windows or an administrator blocks execution, stop. An assembly record is not permission to distribute. The [signed production-candidate runbook](README.windows-cuda-release.md) and v2 approval are unchanged.
+
+The test runtime uses `AetherHubNode-CUDA-UnsignedTest.exe`, separate install slots (`%LOCALAPPDATA%\AetherHub\NodeCUDAUnsignedTest`) and separate credentials/locks (`%LOCALAPPDATA%\AetherHubNodeCUDAUnsignedTest`). It still pairs only against `https://43.142.18.248:18443` with normal system TLS. Pairing does not start GPU work. The existing GUI requires explicit local terms consent and separate official-download consent; it never installs drivers or Windows speech components. CUDA or voice preflight failure leaves the worker offline; no CPU or prerecorded media fallback.
+
+The media design uses an authored procedural CUDA avatar and installed Mandarin SAPI voice, not a neural photoreal avatar or a recorded demo. It emits paired JPEG frames and synthesized PCM audio when actual hardware and voice preflight succeed. A source review or build is not evidence of an exact-package live RTX or browser session. The Windows host needs the supported NVIDIA build architecture and compatible driver, Windows x64 UCRT/VC++ v14, .NET System.Speech, and installed Microsoft Huihui Desktop (`zh-CN`); a locally built renderer is not evidence of redistributed CUDA or relayed SAPI rights.
+
+## Independently approved input contract
+
+Use a **new** source/build approved for the intended audience. Do not copy or rename an internal package, standalone owner-review shell, old review-only seed/active manifest, or any package marked not for distribution. Follow the [production layout](README.windows-cuda-release.md) with these substitutions:
+
+- `tester-assembly-approval.json`: same byte-binding fields as `assembly-approval.json`, but `profile` is `cuda-unsigned-test`; add `audience: "restricted-opt-in"`, `audience_sha256` (SHA-256 of the exact canonical test account identifier, encoded as UTF-8), and `terms_status: "draft"` or `"final"`. Obtain its SHA-256 independently from the custodian. The record alone cannot grant rights.
+- `gui/AetherHubNode-CUDA-UnsignedTest.exe`: same reproducible first-party recipe, with tags `aetherhub_node_gui,aetherhub_node_cuda_release,aetherhub_node_cuda_unsigned_test` and the exact `aetherhub-cuda-media-v1:<active_sha256>:<active_files>:end` linker contract. Separately obtain the exact-byte approval for this build.
+- `licensing/evidence-index.json`: use `profile: "cuda-unsigned-test"` and include `unsigned-opt-in-test-distribution-approval.txt` in its pinned `evidence_sha256` mapping and evidence directory. Still independently bind component-specific rights for the actual bytes and audience (Go/toolchain, Python/wheels verification, CUDA runtime/renderer, source notices, media, SAPI audio output/relay). A draft terms approval does not clear any component. Test-user data policy, audience, intended territories, scope, and provenance require independent review.
+- `licensing/windows-terms.txt`: clean UTF-8, exact original bytes, with version `cuda-unsigned-test-<id>` and an exact first line `AETHERHUB CUDA UNSIGNED OPT-IN TEST`. The next line is `Terms provenance: TEST DRAFT` or `Terms provenance: TEST FINAL` to match the independently approved index. These are **test-only** terms and do not authorize production publication. The text must identify the approved intended audience, rights/consent and privacy behavior, and explicitly disclose `unsigned test`, `未签名测试`, and `SmartScreen` without working around OS policy; material marked for internal use/no distribution is not eligible.
+
+```powershell
+python .\apps\node\pack-windows-cuda-unsigned-test.py `
+  --go 'C:\reviewed\go.exe' --approved-inputs 'C:\private-review\approved-cuda-test' `
+  --expected-approval-sha256 '<independently supplied tester approval-index SHA-256>'
+```
+
+Success creates only a pending handoff under ignored `.aether/node-cuda-unsigned-test-*`: `aether-node-windows-amd64-cuda-unsigned-test.exe`, the exact terms bytes, and `UNSIGNED-TEST-ASSEMBLY-RECORD.json` with `UNSIGNED_TEST_PENDING_EXACT_BYTE_APPROVAL`. The record pins the EXE and terms SHA-256/size, provenance, input approval digest and scope; it is **not** a Web/Core manifest or authorization. Independent exact-outer-byte approval for the opt-in audience and a sanctioned download surface are required before distribution. Never submit these bytes to the signed production channel. With missing evidence or authorization, leave distribution disabled.

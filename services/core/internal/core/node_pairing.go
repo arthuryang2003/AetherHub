@@ -181,7 +181,7 @@ func (a *API) nodeCapabilities(c *gin.Context) {
 			gpuPlatforms = append(gpuPlatforms, "linux")
 		}
 	}
-	jsonOutput(c, 200, gin.H{"pairing_available": can, "tasks_available": can, "task_kinds": []string{"cpu-summary-v1", "cpu-render-v1", "cpu-sha256-v1"}, "gpu_platforms": gpuPlatforms, "downloads": a.nodeDownloadViews()}, err)
+	jsonOutput(c, 200, gin.H{"pairing_available": can, "tasks_available": can, "task_kinds": []string{"cpu-summary-v1", "cpu-render-v1", "cpu-sha256-v1"}, "gpu_platforms": gpuPlatforms, "downloads": a.nodeDownloadViewsFor(c.GetString(usernameKey), can)}, err)
 }
 func (a *API) nodeList(c *gin.Context) {
 	items := []nodeView{}

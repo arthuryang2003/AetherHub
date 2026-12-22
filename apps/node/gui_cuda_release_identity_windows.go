@@ -7,13 +7,6 @@ import (
 	"strings"
 )
 
-const (
-	guiWindowCaption     = "AetherHub Node · Windows CUDA"
-	guiProfileDirectory  = "AetherHubNodeCUDA"
-	guiLifetimeDirectory = guiProfileDirectory
-	guiCUDAExecutable    = "AetherHubNode-CUDA.exe"
-)
-
 // These are frozen by the reviewed build arguments, not environment or disk.
 // A compile-only shell with no reviewed media cannot start the CUDA worker.
 var cudaReleaseMediaContract string

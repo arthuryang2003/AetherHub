@@ -26,11 +26,13 @@ type nodeDownloadView struct {
 	TermsSHA256    string `json:"terms_sha256,omitempty"`
 	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
 	Profile        string `json:"profile,omitempty"`
+	Unsigned       bool   `json:"unsigned,omitempty"`
 }
 type nodeArtifact struct {
-	View    nodeDownloadView
-	content []byte
-	terms   []byte
+	View        nodeDownloadView
+	content     []byte
+	terms       []byte
+	testAccount string
 }
 
 func readNodeArtifact(root, name string, max int64) ([]byte, error) {
@@ -99,10 +101,18 @@ func loadNodeDownloads(path string) (map[string]nodeArtifact, error) {
 	}
 	return out, nil
 }
+func (v nodeDownloadView) cuda() bool {
+	return v.Profile == "cuda" || v.Profile == windowsTestProfile
+}
+
 func (a *API) nodeDownloadViews() []nodeDownloadView {
+	return a.nodeDownloadViewsFor("", false)
+}
+
+func (a *API) nodeDownloadViewsFor(user string, nodeAllowed bool) []nodeDownloadView {
 	v := []nodeDownloadView{}
 	_, durable := a.Engine.Store.(*PGStore)
-	if x, ok := a.NodeDownloads["windows"]; a.PublicBearer && durable && ok && len(x.terms) != 0 && x.View.TermsVersion != "" && (x.View.Profile != "cuda" || !a.NodeGPUSuspended) {
+	if x, ok := a.NodeDownloads["windows"]; a.PublicBearer && durable && ok && len(x.terms) != 0 && x.View.TermsVersion != "" && (!x.View.cuda() || !a.NodeGPUSuspended) && x.availableTo(user, nodeAllowed) {
 		v = append(v, x.View)
 	}
 	return v

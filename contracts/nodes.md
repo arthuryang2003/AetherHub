@@ -4,7 +4,9 @@ Windows / Linux amd64 节点主动向 [既有 HTTPS 入口](https://43.142.18.24
 
 ## 下载
 
-`GET /api/node/downloads`（可匿名）→ `{downloads:[{platform,arch,version,url,sha256,size_bytes}]}`，默认空。受保护的绝对 `CORE_NODE_DOWNLOAD_DIR` 可包含经审核的 `manifest.json` 及固定的 `aether-node-windows-amd64.zip` / `aether-node-linux-amd64.tar.gz`；清单格式 `{version:"0.2.0",artifacts:[{platform,sha256,size_bytes}]}`（64 位小写十六进制 SHA-256）。Core 启动时校验内容再作为不可变字节向 `/api/node/downloads/windows` 或 `/api/node/downloads/linux` 发布，单包最多 16MiB。不可从 URL 参数指定文件、别名或网络地址。包的 SHA-256 用于下载一致性检查，不代表系统签名或供应商背书。
+`GET /api/node/downloads`（可匿名）默认为空；正式 Windows v2 仅公布经独立批准的元数据，安装包最多 16 MiB，旧 ZIP 或 Linux 包不是此公网发布入口。登录后的指定 `cuda-unsigned-test` 账号只从 `GET /api/nodes/capabilities` 看到其版本（`profile:"cuda-unsigned-test"`、`unsigned:true`），匿名或其他账号不见该包。测试版独立 schema 3 在 v2 字段之外增加 `unsigned:true`、`terms_size_bytes`、`audience_sha256`（确切批准账号 UTF-8 的 SHA-256）；这些是受保护文件字段，账号摘要不回传浏览器。测试发布须独立锁定账号、包与条款的原始字节，且与正式 v2 配置互斥。
+
+Windows 的唯一字节入口是登录后 `GET /api/node/downloads/windows`：先获取 `/terms`，再同源 POST `/consent` 绑定该账号、包、条款与清单，最后获取并校验完整 EXE，不允许静态旁路或 Range。测试名固定为 `aether-node-windows-amd64-cuda-unsigned-test.exe`，不签名、不更改系统防护；SHA-256 仅证明收到的字节一致，不证明发布者信任、许可或批准。
 
 ## 配对、状态与撤销
 

@@ -17,7 +17,7 @@ import zipfile
 NODE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(NODE / "qa" / "windows-prerelease"))
-from cuda_build_input_preflight import check_inputs, release
+from cuda_build_input_preflight import check_inputs, release, validate_unsigned_test_terms
 
 APP = "AetherHubNode-CUDA.exe"
 TERMS = "windows-terms.txt"
@@ -85,28 +85,35 @@ def _parent_names(name):
         yield name
 
 
-def metadata_matches(go, path, env):
+def metadata_matches(go, path, env, tags):
     meta = subprocess.check_output([str(go), "version", "-m", str(path)], env=env, text=True, encoding="utf-8")
     rows = meta.splitlines()[1:]
-    expected = {"\tpath\taetherhub/node", "\tbuild\t-tags=" + GUI_TAGS, "\tbuild\tGOOS=windows",
+    expected = {"\tpath\taetherhub/node", "\tbuild\t-tags=" + tags, "\tbuild\tGOOS=windows",
                 "\tbuild\tGOARCH=amd64", "\tbuild\tCGO_ENABLED=0", "\tbuild\t-trimpath=true"}
     return expected.issubset(rows) and sum(row.startswith("\tbuild\t-tags=") for row in rows) == 1
 
 
-def assemble(args):
+def assemble(args, *, unsigned_test=False):
+    profile = "cuda-unsigned-test" if unsigned_test else "cuda"
+    app = "AetherHubNode-CUDA-UnsignedTest.exe" if unsigned_test else APP
+    gui_tags = GUI_TAGS + ",aetherhub_node_cuda_unsigned_test" if unsigned_test else GUI_TAGS
+    setup_tags = SETUP_TAGS + ",aetherhub_cuda_unsigned_test_setup" if unsigned_test else SETUP_TAGS
+    approval_file = "tester-assembly-approval.json" if unsigned_test else "assembly-approval.json"
     if os.name != "nt":
         raise ValueError("a Windows build host and reviewed local Go toolchain are required")
     if not pinned(args.expected_approval_sha256):
-        raise ValueError("provide the independent custodian's candidate approval-index SHA-256")
-    root = expect_directory(args.approved_inputs, {"assembly-approval.json", "gui", "media-kit", "active.sha256", "notices", "licensing"})
-    app_dir = expect_directory(root / "gui", {APP})
+        raise ValueError(f"provide the independent custodian's {approval_file} SHA-256")
+    root = expect_directory(args.approved_inputs, {approval_file, "gui", "media-kit", "active.sha256", "notices", "licensing"})
+    app_dir = expect_directory(root / "gui", {app})
     seed_dir = release.physical_dir(root / "media-kit")
     notices = expect_directory(root / "notices", set(NOTICE_VARS))
-    approval = exact_bytes(root / "assembly-approval.json", args.expected_approval_sha256, 32 << 10)
+    approval = exact_bytes(root / approval_file, args.expected_approval_sha256, 32 << 10)
     a = release.strict_json(approval)
     keys = {"schema", "profile", "version", "terms_version", "terms_sha256", "evidence_index_sha256", "gui_sha256", "gui_bytes",
             "seed_sha256", "active_sha256", "active_files", "notices_sha256"}
-    if (type(a) is not dict or a.keys() != keys or type(a["schema"]) is not int or a["schema"] != 1 or a["profile"] != "cuda" or
+    if unsigned_test:
+        keys |= {"audience", "audience_sha256", "terms_status"}
+    if (type(a) is not dict or a.keys() != keys or type(a["schema"]) is not int or a["schema"] != 1 or a["profile"] != profile or
             type(a["version"]) is not str or not release.VERSION.fullmatch(a["version"]) or type(a["terms_version"]) is not str or
             not release.TERMS_VERSION.fullmatch(a["terms_version"]) or
             any(not pinned(a[k]) for k in ("terms_sha256", "evidence_index_sha256", "gui_sha256", "seed_sha256", "active_sha256")) or
@@ -115,14 +122,24 @@ def assemble(args):
             type(a["notices_sha256"]) is not dict or a["notices_sha256"].keys() != NOTICE_VARS.keys() or
             any(not pinned(pin) for pin in a["notices_sha256"].values())):
         raise ValueError("invalid CUDA approval index, or it selects known internal bytes")
-    check_inputs(root / "licensing", a["evidence_index_sha256"], a["terms_sha256"], a["version"], a["terms_version"])
+    if unsigned_test and (a["audience"] != "restricted-opt-in" or not pinned(a["audience_sha256"]) or
+                          a["terms_status"] not in ("draft", "final")):
+        raise ValueError("distinct restricted opt-in test-distribution scope and terms provenance are required")
+    if unsigned_test and (a["seed_sha256"] == "4a91b32d7d4e365bf2efb0f6f987e691b1e03c1ff724de1ba188d143ce69849e" or
+                          a["active_sha256"] == "c7c3ea4fdf09a25414731efc3a1900193d0c0caf55fa74aa82a341e385bd422b"):
+        raise ValueError("cannot relabel the existing local-review-only media artifact")
+    check_inputs(root / "licensing", a["evidence_index_sha256"], a["terms_sha256"], a["version"], a["terms_version"],
+                 tester_terms_status=a.get("terms_status") if unsigned_test else None)
     terms = exact_bytes(root / "licensing" / TERMS, a["terms_sha256"], 32 << 10)
-    release.validate_terms(terms, a["terms_version"])
+    if unsigned_test:
+        validate_unsigned_test_terms(terms, a["terms_version"], a["terms_status"])
+    else:
+        release.validate_terms(terms, a["terms_version"])
     text = terms.decode("utf-8")
     if (text.startswith("\ufeff") or any(unicodedata.category(c) in {"Cc", "Cf"} and c not in "\r\n\t" for c in text) or
-            re.search(r"do not distribute|不得发布|禁止分发|草稿", text, re.IGNORECASE)):
+            (not unsigned_test and re.search(r"do not distribute|unsigned opt-in test|terms provenance: test|不得发布|禁止分发|草稿", text, re.IGNORECASE))):
         raise ValueError("final terms require clean UTF-8 and no nonpublication marks")
-    gui = exact_bytes(app_dir / APP, a["gui_sha256"], 8 << 20)
+    gui = exact_bytes(app_dir / app, a["gui_sha256"], 8 << 20)
     witness = f"aetherhub-cuda-media-v1:{a['active_sha256']}:{a['active_files']}:end".encode("ascii")
     if len(gui) != a["gui_bytes"] or not release.is_windows_amd64_installer(gui) or witness not in gui:
         raise ValueError("approved GUI must be an AMD64 Windows GUI pinned to this active inventory")
@@ -139,10 +156,10 @@ def assemble(args):
         prefix = rel_dir + "/" if rel_dir else ""
         expected = {p[len(prefix):] for p in dirs | SEED | {"seed.sha256"} if p.startswith(prefix) and "/" not in p[len(prefix):]}
         expect_directory(seed_dir / rel_dir, expected)
-    manifest = dict(profile="cuda", version=a["version"], terms_version=a["terms_version"], terms_sha256=a["terms_sha256"],
+    manifest = dict(profile=profile, version=a["version"], terms_version=a["terms_version"], terms_sha256=a["terms_sha256"],
                     node_sha256=a["gui_sha256"], node_bytes=a["gui_bytes"], seed_sha256=a["seed_sha256"], active_sha256=a["active_sha256"])
     files = {"manifest.json": (json.dumps(manifest, separators=(",", ":")) + "\n").encode("ascii"), "active.sha256": active,
-             APP: gui, TERMS: terms, "media-kit/seed.sha256": seed_raw}
+             app: gui, TERMS: terms, "media-kit/seed.sha256": seed_raw}
     for name, digest in seed.items():
         files["media-kit/" + name] = exact_bytes(seed_dir / name, digest, 8 << 20)
     for name, digest in a["notices_sha256"].items():
@@ -157,12 +174,12 @@ def assemble(args):
         raise ValueError("provide the reviewed local go.exe directly")
     env = dict(os.environ, GOENV="off", GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off", GOWORK="off", GOFLAGS="", GOVCS="*:off",
                GOEXPERIMENT="", GOOS="windows", GOARCH="amd64", GOAMD64="v1", CGO_ENABLED="0")
-    if not metadata_matches(tool, app_dir / APP, env) or exact_bytes(app_dir / APP, a["gui_sha256"], 8 << 20) != gui:
+    if not metadata_matches(tool, app_dir / app, env, gui_tags) or exact_bytes(app_dir / app, a["gui_sha256"], 8 << 20) != gui:
         raise ValueError("GUI build metadata does not match the reviewed release profile")
     scratch = NODE.parents[1] / ".aether"
     scratch.mkdir(exist_ok=True)
     scratch = release.physical_dir(scratch)
-    out = Path(tempfile.mkdtemp(dir=scratch, prefix="node-cuda-release-candidate-"))
+    out = Path(tempfile.mkdtemp(dir=scratch, prefix="node-cuda-unsigned-test-" if unsigned_test else "node-cuda-release-candidate-"))
     try:
         with tempfile.TemporaryDirectory(dir=out, prefix="source-") as staging:
             work = Path(staging)
@@ -189,8 +206,8 @@ def assemble(args):
                         cudaReleaseTermsVersion=a["terms_version"], cudaReleaseTermsSHA=a["terms_sha256"])
             pins.update({var: a["notices_sha256"][file] for file, var in NOTICE_VARS.items()})
             ldflags = "-H windowsgui -s -w" + "".join(f" -X main.{key}={value}" for key, value in pins.items())
-            target = out / "AetherHubSetup-CUDA-UNSIGNED-CANDIDATE.exe"
-            subprocess.run([str(tool), "build", "-trimpath", "-buildvcs=false", "-tags=" + SETUP_TAGS, "-ldflags=" + ldflags,
+            target = out / ("aether-node-windows-amd64-cuda-unsigned-test.exe" if unsigned_test else "AetherHubSetup-CUDA-UNSIGNED-CANDIDATE.exe")
+            subprocess.run([str(tool), "build", "-trimpath", "-buildvcs=false", "-tags=" + setup_tags, "-ldflags=" + ldflags,
                             "-o", str(target), "./cmd/setup"], cwd=work, env=env, check=True)
             candidate = release.read_regular(target, 15 << 20)
             if not release.is_windows_amd64_installer(candidate):
@@ -199,24 +216,29 @@ def assemble(args):
             if candidate[nt + 168:nt + 176] != b"\0" * 8:
                 raise ValueError("output must have no embedded certificate table")
         (out / TERMS).write_bytes(terms)
-        record = dict(status="UNSIGNED_CANDIDATE_NOT_FOR_DISTRIBUTION", profile="cuda", version=a["version"],
+        record = dict(status="UNSIGNED_TEST_PENDING_EXACT_BYTE_APPROVAL" if unsigned_test else "UNSIGNED_CANDIDATE_NOT_FOR_DISTRIBUTION",
+                      profile=profile, version=a["version"],
                       approval_index_sha256=args.expected_approval_sha256, payload_sha256=a["gui_sha256"], active_sha256=a["active_sha256"],
                       terms_version=a["terms_version"], terms_sha256=a["terms_sha256"], terms_bytes=len(terms),
                       installer=target.name, installer_sha256=release.sha(candidate), installer_bytes=len(candidate), sources=source_hashes)
-        (out / "UNSIGNED-CANDIDATE-RECORD.json").write_bytes((json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        if unsigned_test:
+            record.update(unsigned=True, audience=a["audience"], audience_sha256=a["audience_sha256"],
+                          terms_status=a["terms_status"], terms_size_bytes=record.pop("terms_bytes"))
+        name = "UNSIGNED-TEST-ASSEMBLY-RECORD.json" if unsigned_test else "UNSIGNED-CANDIDATE-RECORD.json"
+        (out / name).write_bytes((json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     except BaseException:
         shutil.rmtree(out)
         raise
     return out
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
+def main(*, unsigned_test=False):
+    p = argparse.ArgumentParser(description="Assemble a restricted unsigned opt-in tester build." if unsigned_test else __doc__)
     p.add_argument("--go", required=True, help="reviewed local Windows go.exe")
     p.add_argument("--approved-inputs", required=True, help="immutable local directory from the independent custodian")
-    p.add_argument("--expected-approval-sha256", required=True, help="independently conveyed SHA-256 of assembly-approval.json")
+    p.add_argument("--expected-approval-sha256", required=True, help="independently conveyed SHA-256 of the exact assembly approval index")
     try:
-        print(assemble(p.parse_args()))
+        print(assemble(p.parse_args(), unsigned_test=unsigned_test))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"CUDA candidate not assembled: {exc}", file=sys.stderr)
         return 1

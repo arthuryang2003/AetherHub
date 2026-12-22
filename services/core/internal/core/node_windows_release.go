@@ -43,6 +43,10 @@ func releaseSHA(data []byte) string {
 // encoding/json's default struct decoder accepts case-folded aliases and
 // overwrites repeated fields. Consume each exact key once before decoding.
 func decodeWindowsReleaseManifest(raw []byte, m *windowsReleaseManifest) bool {
+	return decodeWindowsReleaseFields(raw, m, nil)
+}
+
+func decodeWindowsReleaseFields(raw []byte, m *windowsReleaseManifest, extra map[string]any) bool {
 	if !utf8.Valid(raw) {
 		return false
 	}
@@ -54,6 +58,9 @@ func decodeWindowsReleaseManifest(raw []byte, m *windowsReleaseManifest) bool {
 		"schema": &m.Schema, "version": &m.Version, "profile": &m.Profile,
 		"terms_version": &m.TermsVersion, "terms_sha256": &m.TermsSHA256,
 		"sha256": &m.SHA256, "size_bytes": &m.Size,
+	}
+	for name, field := range extra {
+		fields[name] = field
 	}
 	for dec.More() {
 		start := dec.InputOffset()

@@ -66,7 +66,8 @@ func (a *API) downloadableWindows(c *gin.Context) (nodeArtifact, *PGStore, error
 	v, ok := a.NodeDownloads["windows"]
 	pg, durable := a.Engine.Store.(*PGStore)
 	if !a.PublicBearer || !ok || !durable || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery ||
-		v.View.TermsVersion == "" || len(v.terms) == 0 || (v.View.Profile == "cuda" && a.NodeGPUSuspended) {
+		v.View.TermsVersion == "" || len(v.terms) == 0 || (v.View.cuda() && a.NodeGPUSuspended) ||
+		!v.availableTo(c.GetString(usernameKey), true) {
 		return nodeArtifact{}, nil, missing()
 	}
 	return v, pg, nil
@@ -74,7 +75,8 @@ func (a *API) downloadableWindows(c *gin.Context) (nodeArtifact, *PGStore, error
 
 // The namespace lock shared with session changes makes acceptance/admission
 // check the live session and exact tuple atomically. Never write on a GET.
-func (a *API) windowsDownloadAdmission(c *gin.Context, pg *PGStore, view nodeDownloadView, accept bool) error {
+func (a *API) windowsDownloadAdmission(c *gin.Context, pg *PGStore, artifact nodeArtifact, accept bool) error {
+	view := artifact.View
 	ctx := c.Request.Context()
 	return pgx.BeginFunc(ctx, pg.pool, func(tx pgx.Tx) error {
 		var ns string
@@ -87,6 +89,9 @@ func (a *API) windowsDownloadAdmission(c *gin.Context, pg *PGStore, view nodeDow
 		}
 		if err := a.checkStoredActor(c, state); err != nil {
 			return err
+		}
+		if view.Profile == windowsTestProfile && !artifact.availableTo(c.GetString(usernameKey), a.nodeOperator(c, state)) {
+			return missing()
 		}
 		args := []any{ns, c.GetString(usernameKey), tenantOf(c), view.Version, view.SHA256, view.TermsVersion, view.TermsSHA256, view.ManifestSHA256}
 		if accept {
@@ -110,7 +115,15 @@ func (a *API) windowsDownloadAdmission(c *gin.Context, pg *PGStore, view nodeDow
 func (a *API) windowsTerms(c *gin.Context) {
 	v, _, err := a.downloadableWindows(c)
 	if err == nil {
-		err = a.Engine.Store.Read(c.Request.Context(), func(s *State) error { return a.checkStoredActor(c, s) })
+		err = a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
+			if err := a.checkStoredActor(c, s); err != nil {
+				return err
+			}
+			if v.View.Profile == windowsTestProfile && !v.availableTo(c.GetString(usernameKey), a.nodeOperator(c, s)) {
+				return missing()
+			}
+			return nil
+		})
 	}
 	if err != nil {
 		respondError(c, err)
@@ -134,7 +147,7 @@ func (a *API) windowsConsent(c *gin.Context) {
 		respondError(c, problem(409, "windows_release_changed", "Review the current Windows release terms"))
 		return
 	}
-	if err := a.windowsDownloadAdmission(c, pg, v.View, true); err != nil {
+	if err := a.windowsDownloadAdmission(c, pg, v, true); err != nil {
 		respondError(c, err)
 		return
 	}
@@ -144,7 +157,7 @@ func (a *API) windowsConsent(c *gin.Context) {
 func (a *API) serveApprovedWindows(c *gin.Context) {
 	v, pg, err := a.downloadableWindows(c)
 	if err == nil {
-		err = a.windowsDownloadAdmission(c, pg, v.View, false)
+		err = a.windowsDownloadAdmission(c, pg, v, false)
 	}
 	if err != nil {
 		respondError(c, err)
@@ -156,7 +169,11 @@ func (a *API) serveApprovedWindows(c *gin.Context) {
 			return
 		}
 	}
-	c.Header("Content-Disposition", `attachment; filename="`+windowsDownloadFilename+`"`)
+	filename := windowsDownloadFilename
+	if v.View.Profile == windowsTestProfile {
+		filename = windowsTestDownloadFilename
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
 	c.Header("Cache-Control", "private, no-store, no-transform")
 	c.Header("Content-Length", strconv.Itoa(len(v.content)))
 	c.Data(200, "application/octet-stream", v.content)
