@@ -17,6 +17,19 @@ TERMS_HEADER = ('AETHERHUB CUDA UNSIGNED OPT-IN TEST\nTerms provenance: TEST FIN
                 'Distribution policy: ' + POLICY + '\n')
 
 
+NON_DISTRIBUTABLE = ('not approved for publication', 'not for distribution', 'do not distribute',
+                     'internal-only', '仅供内部', '未批准发布', '禁止分发', '不得发布')
+
+
+def final_tester_terms(raw):
+    text = raw.decode('utf-8').replace('\r\n', '\n')
+    lower = text.lower()
+    return (text.startswith(TERMS_HEADER) and bool(text[len(TERMS_HEADER):].strip()) and
+            not any(ord(c) < 32 and c not in '\n\r\t' for c in text) and not v2.NONFINAL_TERMS.search(lower) and
+            not any(phrase in lower for phrase in NON_DISTRIBUTABLE) and
+            'unsigned test' in lower and '未签名测试' in text and 'SmartScreen' in text)
+
+
 def verify(root, manifest_pin, policy):
     if not v2.DIGEST.fullmatch(manifest_pin) or policy != POLICY:
         raise ValueError('independent exact manifest SHA-256 and multiuser opt-in policy are required')
@@ -41,11 +54,8 @@ def verify(root, manifest_pin, policy):
             not 0 < data['size_bytes'] <= v2.LIMIT or not 0 < data['terms_size_bytes'] <= 32768):
         raise ValueError('invalid tester manifest schema, profile, version, policy, or size')
     terms = v2.read_regular(root / v2.TERMS, 32768)
-    text = terms.decode('utf-8')
-    if (not text.replace('\r\n', '\n').startswith(TERMS_HEADER) or
-            any(ord(c) < 32 and c not in '\n\r\t' for c in text) or v2.NONFINAL_TERMS.search(text.lower()) or
-            len(terms) != data['terms_size_bytes'] or v2.sha(terms) != data['terms_sha256'] or
-            not all(label in text.lower() for label in ('unsigned test', '未签名测试', 'smartscreen'))):
+    if (len(terms) != data['terms_size_bytes'] or v2.sha(terms) != data['terms_sha256'] or
+            not final_tester_terms(terms)):
         raise ValueError('tester terms sizing, digest, or disclosures mismatch')
     installer = v2.read_regular(root / PACKAGE, v2.LIMIT)
     if (len(installer) != data['size_bytes'] or v2.sha(installer) != data['sha256'] or

@@ -21,6 +21,27 @@ type windowsTestManifest struct {
 	DistributionPolicy string `json:"distribution_policy"`
 }
 
+func finalWindowsTestTerms(raw []byte) bool {
+	if !finalWindowsReleaseTerms(raw) {
+		return false
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	body, ok := strings.CutPrefix(text, windowsTestTermsHeader)
+	lower := strings.ToLower(text)
+	if !ok || strings.TrimSpace(body) == "" || !strings.Contains(lower, "unsigned test") ||
+		!strings.Contains(text, "未签名测试") || !strings.Contains(text, "SmartScreen") {
+		return false
+	}
+	// Mirror the independent unsigned tester assembly check, not the signed v2 policy.
+	for _, phrase := range []string{"not approved for publication", "not for distribution", "do not distribute",
+		"internal-only", "仅供内部", "未批准发布", "禁止分发", "不得发布"} {
+		if strings.Contains(lower, phrase) {
+			return false
+		}
+	}
+	return true
+}
+
 func windowsUnsignedPE(raw []byte) bool {
 	if !isWindowsAMD64Installer(raw) {
 		return false
@@ -59,11 +80,7 @@ func loadApprovedWindowsTester(root, approval, policy string) (map[string]nodeAr
 		return nil, errors.New("invalid or unauthorized Windows test manifest")
 	}
 	terms, err := readNodeArtifact(root, "windows-terms.txt", 32768)
-	lower := strings.ToLower(string(terms))
-	if err != nil || int64(len(terms)) != m.TermsSize || releaseSHA(terms) != m.TermsSHA256 ||
-		!finalWindowsReleaseTerms(terms) || !strings.HasPrefix(strings.ReplaceAll(string(terms), "\r\n", "\n"), windowsTestTermsHeader) ||
-		!strings.Contains(lower, "unsigned test") ||
-		!strings.Contains(lower, "未签名测试") || !strings.Contains(lower, "smartscreen") {
+	if err != nil || int64(len(terms)) != m.TermsSize || releaseSHA(terms) != m.TermsSHA256 || !finalWindowsTestTerms(terms) {
 		return nil, errors.New("Windows tester terms are invalid or changed")
 	}
 	installer, err := readNodeArtifact(root, windowsTestDownloadFilename, nodeArtifactLimit)
