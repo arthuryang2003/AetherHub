@@ -95,11 +95,11 @@ func guiExclusive(fn func(string) error) error {
 	return fn(dir)
 }
 
-// The base GUI window (including idle and pairing) and installer both hold
-// this separate file exclusively. A Windows handle releases on process exit.
-// Do not remove the lock file, directory, or local identity during uninstall.
+// The GUI holds this separate file exclusively, including when idle or pairing.
+// Installed profiles share the existing installer lock; the standalone local
+// test has its own lock. A Windows handle releases on process exit.
 func guiAcquireLifetime() (*os.File, error) {
-	dir, err := privateDir()
+	dir, err := privateDirNamed(guiLifetimeDirectory)
 	if err != nil {
 		return nil, err
 	}

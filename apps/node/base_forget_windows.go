@@ -86,7 +86,7 @@ func forgetBaseCredential(ctx context.Context, dir string) error {
 }
 
 func forgetProfileCredential(ctx context.Context, dir, profile string) error {
-	if (profile != "AetherHubNode" && profile != "AetherHubNodeInternalCUDA") || filepath.Base(dir) != profile || ctx.Err() != nil {
+	if (profile != "AetherHubNode" && profile != guiProfileDirectory) || filepath.Base(dir) != profile || ctx.Err() != nil {
 		return errCredential
 	}
 	release, err := holdCredentialParents(dir)

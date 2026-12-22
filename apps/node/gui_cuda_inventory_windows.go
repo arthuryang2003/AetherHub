@@ -24,7 +24,7 @@ const cudaInventoryFiles = 1098
 
 func prepareCUDAMedia(ctx context.Context) (string, func(), error) {
 	self, err := os.Executable()
-	if err != nil || !filepath.IsAbs(self) || filepath.Base(self) != "AetherHubNode-InternalCUDA.exe" {
+	if err != nil || !filepath.IsAbs(self) || filepath.Base(self) != guiCUDAExecutable {
 		return "", nil, errMedia
 	}
 	root := filepath.Join(filepath.Dir(self), "local-media")

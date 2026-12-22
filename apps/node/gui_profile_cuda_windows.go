@@ -10,11 +10,9 @@ import (
 )
 
 const (
-	guiCUDAProfile   = true
-	guiWindowCaption = "AetherHub Node · Windows CUDA 内部测试版"
+	guiCUDAProfile = true
 	// Product/profile branding is independent of the exact existing Core wire gate.
-	guiPairVersion      = version
-	guiProfileDirectory = "AetherHubNodeInternalCUDA"
+	guiPairVersion = version
 )
 
 // Separate from pairing; this path does not construct an API client.

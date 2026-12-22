@@ -8,10 +8,11 @@ import (
 )
 
 const (
-	guiCUDAProfile      = false
-	guiWindowCaption    = "AetherHub Node · Windows"
-	guiPairVersion      = baseGUIVersion
-	guiProfileDirectory = "AetherHubNode"
+	guiCUDAProfile       = false
+	guiWindowCaption     = "AetherHub Node · Windows"
+	guiPairVersion       = baseGUIVersion
+	guiProfileDirectory  = "AetherHubNode"
+	guiLifetimeDirectory = "AetherHubNode"
 )
 
 func guiCheckCUDA(context.Context) error          { return errMedia }
