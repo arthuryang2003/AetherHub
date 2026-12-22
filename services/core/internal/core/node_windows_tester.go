@@ -12,6 +12,7 @@ import (
 
 const windowsTestProfile = "cuda-unsigned-test"
 const windowsTestDownloadFilename = "aether-node-windows-amd64-cuda-unsigned-test.exe"
+const windowsTestTermsHeader = "AETHERHUB CUDA UNSIGNED OPT-IN TEST\nTerms provenance: TEST FINAL\n"
 
 type windowsTestManifest struct {
 	windowsReleaseManifest
@@ -52,6 +53,7 @@ func loadApprovedWindowsTester(root, approval, account string) (map[string]nodeA
 		"unsigned": &m.Unsigned, "terms_size_bytes": &m.TermsSize, "audience_sha256": &m.AudienceSHA256,
 	}) || m.Schema != 3 || m.Profile != windowsTestProfile || !m.Unsigned ||
 		!windowsReleaseVersion.MatchString(m.Version) || !windowsTermsVersion.MatchString(m.TermsVersion) ||
+		!strings.HasPrefix(m.TermsVersion, "cuda-unsigned-test-") || m.TermsVersion == "cuda-unsigned-test-" ||
 		!windowsReleaseDigest.MatchString(m.SHA256) || !windowsReleaseDigest.MatchString(m.TermsSHA256) ||
 		m.AudienceSHA256 != releaseSHA([]byte(account)) || m.Size < 1 || m.Size > nodeArtifactLimit ||
 		m.TermsSize < 1 || m.TermsSize > 32768 {
@@ -60,7 +62,8 @@ func loadApprovedWindowsTester(root, approval, account string) (map[string]nodeA
 	terms, err := readNodeArtifact(root, "windows-terms.txt", 32768)
 	lower := strings.ToLower(string(terms))
 	if err != nil || int64(len(terms)) != m.TermsSize || releaseSHA(terms) != m.TermsSHA256 ||
-		!finalWindowsReleaseTerms(terms) || !strings.Contains(lower, "unsigned test") ||
+		!finalWindowsReleaseTerms(terms) || !strings.HasPrefix(strings.ReplaceAll(string(terms), "\r\n", "\n"), windowsTestTermsHeader) ||
+		!strings.Contains(lower, "unsigned test") ||
 		!strings.Contains(lower, "未签名测试") || !strings.Contains(lower, "smartscreen") {
 		return nil, errors.New("Windows tester terms are invalid or changed")
 	}

@@ -12,6 +12,7 @@ v2 = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(v2)
 
 PACKAGE = 'aether-node-windows-amd64-cuda-unsigned-test.exe'
+TERMS_HEADER = 'AETHERHUB CUDA UNSIGNED OPT-IN TEST\nTerms provenance: TEST FINAL\n'
 
 
 def verify(root, manifest_pin, audience_pin):
@@ -33,13 +34,16 @@ def verify(root, manifest_pin, audience_pin):
             data['schema'] != 3 or data['profile'] != 'cuda-unsigned-test' or data['unsigned'] is not True or
             data['audience_sha256'] != audience_pin or not v2.VERSION.fullmatch(data['version']) or
             not v2.TERMS_VERSION.fullmatch(data['terms_version']) or
+            not data['terms_version'].startswith('cuda-unsigned-test-') or
+            data['terms_version'] == 'cuda-unsigned-test-' or
             not 0 < data['size_bytes'] <= v2.LIMIT or not 0 < data['terms_size_bytes'] <= 32768):
         raise ValueError('invalid tester manifest schema, profile, version, audience, or size')
     terms = v2.read_regular(root / v2.TERMS, 32768)
-    # The text is final for this audience, not the signed production terms.
-    v2.validate_terms(terms, 'reviewed.0')
-    if (len(terms) != data['terms_size_bytes'] or v2.sha(terms) != data['terms_sha256'] or
-            not all(label in terms.decode('utf-8').lower() for label in ('unsigned test', '未签名测试', 'smartscreen'))):
+    text = terms.decode('utf-8')
+    if (not text.replace('\r\n', '\n').startswith(TERMS_HEADER) or
+            any(ord(c) < 32 and c not in '\n\r\t' for c in text) or v2.NONFINAL_TERMS.search(text.lower()) or
+            len(terms) != data['terms_size_bytes'] or v2.sha(terms) != data['terms_sha256'] or
+            not all(label in text.lower() for label in ('unsigned test', '未签名测试', 'smartscreen'))):
         raise ValueError('tester terms sizing, digest, or disclosures mismatch')
     installer = v2.read_regular(root / PACKAGE, v2.LIMIT)
     if (len(installer) != data['size_bytes'] or v2.sha(installer) != data['sha256'] or
