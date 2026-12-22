@@ -1,0 +1,10 @@
+# AetherHub｜个人 BYOK 文字推理
+
+- `POST /api/model-inference` 接受 `{purpose,model_service:{scope:"personal",service_id,model_id,revision},consent:true,idempotency_key,messages:[{role,content}]}`；支持 `chat`、`copy`、`livetalking_text`。Chat 1–9 条，从 `user` 开始并结束、交替 `assistant`；其余恰好一条 `user`。每条最多 4000 UTF-8 字节，合计最多 12000。Core 只加对应固定系统指令，无工具、流式、检索、文件、音视频、节点操作。注册服务、当前会话和修订必须吻合，不读取默认项。台词只是可选文本草稿，不会自动播报。
+- 管理页 `/api/model-services/:id/test` 独立使用 `model_id,revision,consent:true,idempotency_key,text`，共享同一费率风险提示、身份/修订、幂等和收据机制。用户确认供应商可能独立收费并接收要发送的文字；平台钱包不扣点。只用个人登记的密钥，不转发密钥给浏览器、其他供应商或 Node。
+- `idempotency_key` 是 `mi_` + 12 个小写十六进制 Unix 毫秒字符 + 18 个随机字节的 36 个小写十六进制字符。不要自动重发，不要在一次操作的结果不明时重新生成键；使用 `GET /api/model-inference/:key` 只读查看。键最迟在创建后 24 小时内首次提交，容忍最多 5 分钟预先时钟偏差；过期永远不能新受理，即使历史行已清理。
+- 200 对象 `{text,usage?,wallet_points_charged:0}`，`usage` 如存在为 `{input_tokens,output_tokens,total_tokens,source:"provider_reported"}`。它不是财务收据。查询返回 `{status:"pending"|"confirmed"|"unknown",usage?,wallet_points_charged:0}`；不会重放生成文字。`404` 包括无记录、不属于本人/租户、已清理。`confirmed` 只表示观察到并记录了有效供应商回复，可能因客户端断线、账号撤销或配置更新没有展示正文。`unknown` 不可解读为未发送、未执行或未收费。409 版本不匹配或重复、429 限流、502 结果未知、503 禁用/存储暂不可用；任何可能已受理的情况不重发。
+- PostgreSQL 加量迁移 00009 单独保存受理键摘要、账户/租户、服务/模型和修订、用途、时间、终态、有效自报计数。无提示词、生成文本、原始键、密钥、认证头或供应商地址；既有聊天历史和运行均保持原样，新的 BYOK 对话仅为本页临时文本。发行回退只切换服务版本，保留迁移；如果需要灾难恢复旧时间点，不可一边恢复出站一边沿用处于有效期的已可能受理键，须隔离出站等待过期且核实状态，禁止自动补发。
+- 受理事务使用和账号、会话、登记更新相同的 PostgreSQL namespace 行锁，验证有效会话和精确修订后插入一次。确认提交的原处理请求是唯一有资格发送者；提交不明不发送。请求已受理后配置/账号变化不能撤回已发内容，但丢弃迟到回答。外部网络调用不在数据库事务，最多 12 秒，输出上限 600 token；结果失败、超时、进程退出均不可重新发送。暂存受理状态 30 秒后视为未知；普通重启不触发清算重发。最多每账户 6 次/分钟、72 次/滚动 24 小时，同一账户最多 1 个处理中；每命名空间 30 次/分钟、1200 次/24 小时、6 个处理中。查询和用量投影限最近 30 天，过期行在后续新受理时分批删除。非公开平台注册表不受理测试、探测或扣费。
+
+启用条件见 [model-services.md](./model-services.md)。本阶段只在无费的隔离环境验证；公开环境须在独立出口限制、主密钥恢复和确切候选审核通过后另行获得授权。

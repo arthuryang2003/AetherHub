@@ -1,0 +1,1391 @@
+openapi: 3.1.0
+info:
+  title: AetherHub Private Preview API
+  version: 0.2.0
+  description: Integer preview points are noncash and are not settlement currency. See integration.md for the internal runtime and iframe protocol.
+servers:
+  - url: /api
+security:
+  - sessionCookie: []
+  - publicBearer: []
+paths:
+  /capabilities:
+    get:
+      operationId: getCapabilities
+      security: []
+      responses:
+        '200':
+          description: Public environment login capabilities
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [demo_accounts_enabled, auth_mode]
+                properties:
+                  demo_accounts_enabled: {type: boolean}
+                  auth_mode: {type: string, enum: [cookie, public-bearer]}
+                  registration_available: {type: boolean, default: false, description: Invitation registration is enabled.}
+                  public_registration_available: {type: boolean, default: false, description: Signup without an invite is enabled via the attested public gateway.}
+                  owned_gpu_available: {type: boolean, default: false, description: Owned GPU application session routes are enabled; this does not attest a paired device or downloadable kit.}
+  /register:
+    post:
+      operationId: registerAccount
+      description: Signup without an invite is allowed only when enabled and `invite_code` is entirely absent. Supplied invalid invites are never treated as absent. Internal gateway metadata is not a client input.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, password]
+              properties:
+                username: {type: string, pattern: '^[a-z0-9][a-z0-9_.-]{2,31}$'}
+                password: {type: string, format: password, description: 12 to 72 UTF-8 bytes}
+                invite_code: {type: string, writeOnly: true, pattern: '^inv_[a-f0-9]{48}$'}
+      responses:
+        '201':
+          description: Independent tenant created and eight preview points credited; use ordinary sign-in separately.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [registered]
+                properties:
+                  registered: {type: boolean, const: true}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /session:
+    get:
+      operationId: getSession
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+        '401': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: signIn
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string, format: password}
+      responses:
+        '200':
+          description: Session view; only public-bearer login returns a nonpersistent bearer token (15 minute lifetime), with Cache-Control no-store and no Set-Cookie
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session_token: {type: string, writeOnly: false, description: Public bearer mode only; never accepted via Cookie or URL}
+                  expires_at: {type: string, format: date-time}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: signOut
+      responses:
+        '204': {description: Signed out}
+  /apps:
+    get:
+      operationId: listApps
+      security: []
+      responses:
+        '200':
+          description: Built-in catalog with noncash preview point pricing
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/App'}}
+  /apps/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getApp
+      security: []
+      responses:
+        '200':
+          description: Built-in application and latest version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/App'}
+        '404': {$ref: '#/components/responses/Error'}
+  /apps/{id}/versions:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getAppVersions
+      security: []
+      responses:
+        '200':
+          description: Known immutable built-in versions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/App'}}
+        '404': {$ref: '#/components/responses/Error'}
+  /apps/{id}/sessions:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, const: livetalking}}
+    get:
+      operationId: listOwnedGpuSessions
+      security: [{publicBearer: []}]
+      responses:
+        '200':
+          description: Active and release-pending sessions for the authenticated account and tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions: {type: array, items: {$ref: '#/components/schemas/AppSession'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createOwnedGpuSession
+      security: [{publicBearer: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                node_id: {type: string, pattern: '^node_[a-f0-9]{48}$'}
+      responses:
+        '201': {$ref: '#/components/responses/AppSession'}
+        '200': {$ref: '#/components/responses/AppSession'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /app-sessions/{id}:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}]
+    get:
+      operationId: getOwnedGpuSession
+      security: [{publicBearer: []}]
+      responses:
+        '200': {$ref: '#/components/responses/AppSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /app-sessions/{id}/stream:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}]
+    get:
+      operationId: streamOwnedGpuSession
+      security: [{publicBearer: []}]
+      responses:
+        '200':
+          description: One attachment using initiating browser session; generation-scoped media/state JSON lines
+          content:
+            application/x-ndjson:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /app-sessions/{id}/speak:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}]
+    post:
+      operationId: speakOnOwnedGpuSession
+      security: [{publicBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              additionalProperties: false
+              properties:
+                text: {type: string, minLength: 1, maxLength: 120, description: At most 600 UTF-8 bytes; nonblank and no Unicode control characters.}
+      responses:
+        '200': {$ref: '#/components/responses/AppSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /app-sessions/{id}/interrupt:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}]
+    post:
+      operationId: interruptOwnedGpuSession
+      security: [{publicBearer: []}]
+      requestBody: {$ref: '#/components/requestBodies/EmptyAppSessionControl'}
+      responses:
+        '200': {$ref: '#/components/responses/AppSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /app-sessions/{id}/stop:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}]
+    post:
+      operationId: stopOwnedGpuSession
+      security: [{publicBearer: []}]
+      requestBody: {$ref: '#/components/requestBodies/EmptyAppSessionControl'}
+      responses:
+        '200': {$ref: '#/components/responses/AppSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /node/session/claim:
+    post:
+      operationId: claimOwnedGpuSession
+      security: [{nodeBearer: []}]
+      parameters: [{$ref: '#/components/parameters/NodeOrigin'}]
+      requestBody: {$ref: '#/components/requestBodies/EmptyAppSessionControl'}
+      responses:
+        '204': {description: No pending eligible session}
+        '200':
+          description: One-time claim; never log or persist plaintext lease
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, app_id, capability, lease, lease_ms, generation]
+                properties:
+                  session_id: {type: string, pattern: '^aps_[a-f0-9]{32}$'}
+                  app_id: {type: string, const: livetalking}
+                  capability: {type: string, const: livetalking-cuda-v1}
+                  lease: {type: string, pattern: '^ngpu_[a-f0-9]{48}$'}
+                  lease_ms: {type: integer, const: 10000}
+                  generation: {type: integer, minimum: 1}
+        default: {$ref: '#/components/responses/Error'}
+  /node/session/{id}/command:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}, {$ref: '#/components/parameters/NodeOrigin'}, {$ref: '#/components/parameters/AppNodeLease'}]
+    post:
+      operationId: renewOwnedGpuSessionAndFetchCommand
+      security: [{nodeBearer: []}]
+      requestBody: {$ref: '#/components/requestBodies/EmptyAppSessionControl'}
+      responses:
+        '200':
+          description: Nonblocking poll; only this route renews a live lease
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [lease_ms, generation]
+                properties:
+                  lease_ms: {type: integer, const: 10000}
+                  generation: {type: integer, minimum: 1}
+                  command:
+                    type: object
+                    required: [type]
+                    properties:
+                      type: {type: string, enum: [speak, interrupt]}
+                      text: {type: string, maxLength: 120}
+        '410': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /node/session/{id}/ready:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}, {$ref: '#/components/parameters/NodeOrigin'}, {$ref: '#/components/parameters/AppNodeLease'}]
+    post:
+      operationId: markOwnedGpuSessionReady
+      security: [{nodeBearer: []}]
+      requestBody: {$ref: '#/components/requestBodies/EmptyAppSessionControl'}
+      responses:
+        '204': {description: Renderer ready}
+        default: {$ref: '#/components/responses/Error'}
+  /node/session/{id}/chunk:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}, {$ref: '#/components/parameters/NodeOrigin'}, {$ref: '#/components/parameters/AppNodeLease'}]
+    post:
+      operationId: postOwnedGpuMediaChunk
+      security: [{nodeBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [type, generation, seq, data]
+              properties:
+                type: {type: string, enum: [video, audio]}
+                generation: {type: integer, minimum: 1}
+                seq: {type: integer, minimum: 1}
+                data: {type: string, maxLength: 87384, contentEncoding: base64, description: 320×180 JPEG max 64 KiB or signed PCM16LE 16kHz mono max 3200 bytes.}
+      responses:
+        '204': {description: Valid media accepted into transient relay}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /node/session/{id}/end:
+    parameters: [{$ref: '#/components/parameters/AppSessionID'}, {$ref: '#/components/parameters/NodeOrigin'}, {$ref: '#/components/parameters/AppNodeLease'}]
+    post:
+      operationId: confirmOwnedGpuSessionRelease
+      security: [{nodeBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: {type: string, enum: [stopped, failed]}
+      responses:
+        '204': {description: Release receipt accepted from exact machine credential and lease}
+        default: {$ref: '#/components/responses/Error'}
+  /model-services:
+    get:
+      operationId: listPersonalModelServices
+      security: [{publicBearer: []}]
+      responses:
+        '200':
+          description: Verified owner's safe model service registry and independent transport/inference capabilities
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelServiceList'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createPersonalModelService
+      security: [{publicBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, provider_kind, api_key]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 80}
+                provider_kind: {$ref: '#/components/schemas/ModelServiceKind'}
+                base_url: {type: string, format: uri, description: Allowed only for custom OpenAI-compatible services.}
+                api_key: {type: string, writeOnly: true, minLength: 8, maxLength: 1024}
+                enabled: {type: boolean, default: true}
+      responses:
+        '201': {$ref: '#/components/responses/ModelService'}
+        default: {$ref: '#/components/responses/Error'}
+  /model-services/{id}:
+    parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
+    get:
+      operationId: getPersonalModelService
+      security: [{publicBearer: []}]
+      responses:
+        '200': {$ref: '#/components/responses/ModelService'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updatePersonalModelService
+      security: [{publicBearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              minProperties: 2
+              properties:
+                revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+                name: {type: string, minLength: 1, maxLength: 80}
+                provider_kind: {$ref: '#/components/schemas/ModelServiceKind'}
+                base_url: {type: string, format: uri}
+                api_key: {type: string, writeOnly: true, minLength: 8, maxLength: 1024, description: Omission retains the API key. A changed destination requires a new key.}
+                enabled: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/ModelService'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deletePersonalModelService
+      security: [{publicBearer: []}]
+      parameters: [{$ref: '#/components/parameters/ModelServiceIfMatch'}]
+      responses:
+        '204': {description: Service removed from the scoped registry}
+        default: {$ref: '#/components/responses/Error'}
+  /model-services/{id}/connection:
+    parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
+    post:
+      operationId: checkPersonalModelServiceConnection
+      security: [{publicBearer: []}]
+      description: Explicit bounded metadata check, never inference or automatically saving upstream model IDs. Disabled in the first release.
+      requestBody: {$ref: '#/components/requestBodies/ModelServiceMetadataProbe'}
+      responses:
+        '200': {$ref: '#/components/responses/ModelServiceConnection'}
+        default: {$ref: '#/components/responses/Error'}
+  /model-services/{id}/models/refresh:
+    parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
+    post:
+      operationId: refreshPersonalModelServiceMetadata
+      security: [{publicBearer: []}]
+      requestBody: {$ref: '#/components/requestBodies/ModelServiceMetadataProbe'}
+      responses:
+        '200': {$ref: '#/components/responses/ModelServiceConnection'}
+        default: {$ref: '#/components/responses/Error'}
+  /model-services/{id}/test:
+    parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
+    post:
+      operationId: testPersonalModelServiceInference
+      security: [{publicBearer: []}]
+      description: Explicit personal BYOK text test. The upstream may charge the user; AetherHub wallet points remain zero. No automatic retries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [model_id, revision, consent, idempotency_key, text]
+              properties:
+                model_id: {type: string, pattern: '^mm_[a-f0-9]{48}$'}
+                revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+                consent: {type: boolean, const: true}
+                idempotency_key: {$ref: '#/components/schemas/ModelDispatchID'}
+                text: {type: string, minLength: 1, maxLength: 4000, description: At most 4000 UTF-8 bytes.}
+      responses:
+        '200': {$ref: '#/components/responses/ModelInferenceOutput'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /model-services/{id}/usage:
+    parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
+    get:
+      operationId: listPersonalModelServiceUsage
+      security: [{publicBearer: []}]
+      description: Latest confirmed provider-reported usage, not verified financial charges. No prompt or response text.
+      responses:
+        '200':
+          description: At most 50 entries within 30 days
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/ModelUsageEntry'}}
+        default: {$ref: '#/components/responses/Error'}
+  /model-inference:
+    post:
+      operationId: generatePersonalModelText
+      security: [{publicBearer: []}]
+      description: Synchronous personal BYOK text. No automatic selection, replay, legacy fallback, app or GPU action, persistent conversation or wallet charge. On unknown outcome check the same attempt without a new POST.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [purpose, model_service, consent, idempotency_key, messages]
+              properties:
+                purpose: {type: string, enum: [chat, copy, livetalking_text]}
+                model_service:
+                  type: object
+                  additionalProperties: false
+                  required: [scope, service_id, model_id, revision]
+                  properties:
+                    scope: {type: string, const: personal}
+                    service_id: {type: string, pattern: '^ms_[a-f0-9]{48}$'}
+                    model_id: {type: string, pattern: '^mm_[a-f0-9]{48}$'}
+                    revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+                consent: {type: boolean, const: true}
+                idempotency_key: {$ref: '#/components/schemas/ModelDispatchID'}
+                messages:
+                  type: array
+                  minItems: 1
+                  maxItems: 9
+                  description: Single user turn except Chat. Chat alternates user/assistant, starts and ends user. At most 12000 UTF-8 bytes in total.
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [role, content]
+                    properties:
+                      role: {type: string, enum: [user, assistant]}
+                      content: {type: string, minLength: 1, maxLength: 4000, description: At most 4000 UTF-8 bytes.}
+      responses:
+        '200': {$ref: '#/components/responses/ModelInferenceOutput'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /model-inference/{key}:
+    parameters:
+      - {name: key, in: path, required: true, schema: {$ref: '#/components/schemas/ModelDispatchID'}}
+    get:
+      operationId: getPersonalModelAttemptStatus
+      security: [{publicBearer: []}]
+      description: Read-only same-account same-tenant reconciliation; no provider call and no completion text is stored or replayed.
+      responses:
+        '200':
+          description: Receipt availability; unknown is never proof of no upstream fees
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, wallet_points_charged]
+                properties:
+                  status: {type: string, enum: [pending, confirmed, unknown]}
+                  usage: {$ref: '#/components/schemas/ModelProviderUsage'}
+                  wallet_points_charged: {type: integer, const: 0}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /platform/model-services:
+    get:
+      operationId: listPlatformModelServices
+      security: [{publicBearer: []}]
+      description: Independently scoped file-owner-only sibling registry. See model-services.md for mirrored routes, models, defaults, and usage.
+      responses:
+        '200':
+          description: Verified platform management projection only; not public platform spending or usage availability.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelServiceList'}
+        default: {$ref: '#/components/responses/Error'}
+  /instances:
+    get:
+      operationId: listInstances
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+    post:
+      operationId: createInstance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/InstanceInput'}
+                - type: object
+                  required: [app_id, name]
+                  properties:
+                    app_id: {type: string}
+      responses:
+        '2XX': {$ref: '#/components/responses/JSON'}
+        default: {$ref: '#/components/responses/Error'}
+  /instances/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getInstance
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+        '404': {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updateInstance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InstanceInput'}
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteInstance
+      responses:
+        '204': {description: Deleted}
+        default: {$ref: '#/components/responses/Error'}
+  /runtime:
+    get:
+      operationId: getRuntimeAvailability
+      responses:
+        '200':
+          description: Transport configuration, not a guarantee of upstream connectivity
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  live_available: {type: boolean}
+                  first_party_live_trial_available: {type: boolean, description: Operator-only local-workstation trial configuration; false by default and not proof of worker readiness.}
+                  gpu_trial_available: {type: boolean}
+                  gpu_job_available: {type: boolean, description: Indicates operator reservation capability only; does not mean cloud dispatch is enabled.}
+                  k1kn_available: {type: boolean}
+                  k1kn_model: {type: string}
+                  hopsapi_available: {type: boolean}
+                  hopsapi_model: {type: string}
+  /gpu/jobs:
+    description: Fixed operator verification reservation only; no automatic allocation, provider spend, or merchant point debit.
+    get:
+      operationId: listGPUReservations
+      responses:
+        '200':
+          description: Current operator's reserved verification job (at most one)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, maxItems: 1, items: {$ref: '#/components/schemas/GPUJob'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: reserveGPUVerification
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirm]
+              properties:
+                confirm: {type: boolean, const: true}
+      responses:
+        '2XX': {$ref: '#/components/responses/GPUJob'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /gpu/jobs/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getGPUReservation
+      responses:
+        '200': {$ref: '#/components/responses/GPUJob'}
+        default: {$ref: '#/components/responses/Error'}
+  /gpu/jobs/{id}/stop:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: stopGPUVerification
+      responses:
+        '200': {$ref: '#/components/responses/GPUJob'}
+        default: {$ref: '#/components/responses/Error'}
+  /payment/providers:
+    get:
+      operationId: getPaymentProviders
+      responses:
+        '200':
+          description: Provider capability only; all payments disabled in private preview
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, available, reason]
+                      properties:
+                        id: {type: string, enum: [wechat_pay, alipay, usdc]}
+                        available: {type: boolean, const: false}
+                        reason: {type: string}
+  /runs:
+    get:
+      operationId: listRuns
+      responses:
+        '200':
+          description: Tenant's runs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Run'}}
+    post:
+      operationId: createRun
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [instance_id, permissions, mode]
+              properties:
+                instance_id: {type: string}
+                budget_points: {type: integer, minimum: 0, maximum: 10000}
+                consent: {type: boolean, description: Explicit consent to process speech text and play live media in local-workstation trial.}
+                budget_cents: {type: integer, minimum: 3, maximum: 10000, deprecated: true, description: Legacy numeric alias for noncash points}
+                permissions: {type: array, items: {type: string}, uniqueItems: true}
+                mode:
+                  anyOf:
+                    - {$ref: '#/components/schemas/Mode'}
+                    - {const: live-trial}
+              if:
+                properties:
+                  mode: {const: live-trial}
+              then:
+                required: [budget_points, consent]
+                not: {required: [budget_cents]}
+                properties:
+                  budget_points: {const: 0}
+                  consent: {const: true}
+                  permissions: {const: [media]}
+              else:
+                anyOf:
+                  - required: [budget_points]
+                  - required: [budget_cents]
+                properties:
+                  budget_points: {minimum: 3}
+      responses:
+        '2XX':
+          description: Ordinary task snapshot or distinct zero-point local trial snapshot.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/Run'}
+                  - {$ref: '#/components/schemas/LiveTrial'}
+        '503': {description: Mode unavailable. Disabled live-trial returns first_party_live_trial_unavailable before creating any task slot or hold.}
+        default: {$ref: '#/components/responses/Error'}
+  /runs/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getRun
+      responses:
+        '200': {$ref: '#/components/responses/Run'}
+        '404': {$ref: '#/components/responses/Error'}
+  /runs/{id}/stop:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: stopRun
+      responses:
+        '2XX': {$ref: '#/components/responses/Run'}
+        default: {$ref: '#/components/responses/Error'}
+  /runs/{id}/events:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: watchRun
+      responses:
+        '200':
+          description: SSE snapshot events. Each data line is a Run object.
+          content:
+            text/event-stream:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /runs/{id}/logs:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: listRunLogs
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+        default: {$ref: '#/components/responses/Error'}
+  /live-trial:
+    get:
+      operationId: listFirstPartyLiveTrials
+      responses:
+        '200':
+          description: Authenticated public browser's own historical local trial; never more than one.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, maxItems: 1, items: {$ref: '#/components/schemas/LiveTrial'}}
+        default: {$ref: '#/components/responses/Error'}
+  /live-trial/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getFirstPartyLiveTrial
+      responses:
+        '200':
+          description: Trial snapshot (worker-reported release is not supplier verification).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LiveTrial'}
+        default: {$ref: '#/components/responses/Error'}
+  /live-trial/{id}/stream:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: streamFirstPartyLiveTrial
+      responses:
+        '200':
+          description: Single-use, live NDJSON paired 320×180 JPEG and 100ms PCM16 LE mono 16000Hz, no replay or recording. See livetalking-trial.md.
+          content:
+            application/x-ndjson:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /live-trial/{id}/{action}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+      - {name: action, in: path, required: true, schema: {type: string, enum: [speak, interrupt, stop]}}
+    post:
+      operationId: controlFirstPartyLiveTrial
+      parameters:
+        - {name: Idempotency-Key, in: header, schema: {type: string}, description: Required for speak and interrupt. Stop is idempotent without it.}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                text: {type: string, minLength: 1, maxLength: 120}
+      responses:
+        '200':
+          description: Speak/interrupt return the new utterance number; stop returns a trial snapshot without proof of teardown.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/LiveTrial'}
+                  - {type: object, required: [utterance], properties: {utterance: {type: integer, minimum: 1}}}
+        default: {$ref: '#/components/responses/Error'}
+  /runs/{id}/media/ice:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getRunICEConfig
+      responses:
+        '404': {$ref: '#/components/responses/Error'}
+        '503': {description: Owned run; real trial unavailable, no ICE credentials issued.}
+  /runs/{id}/media/{action}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+      - {name: action, in: path, required: true, schema: {type: string, enum: [offer, speak, interrupt]}}
+    post:
+      operationId: runMediaAction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sdp: {type: string}
+                type: {type: string, const: offer}
+                text: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+        default: {$ref: '#/components/responses/Error'}
+  /chat/capabilities:
+    get:
+      operationId: getChatCapabilities
+      responses:
+        '200': {description: Verified account provider availability, shared UTC quota and fixed preview-point envelope; see chat-wallet.md.}
+        default: {$ref: '#/components/responses/Error'}
+  /chat/conversations:
+    get:
+      operationId: listChatConversations
+      responses:
+        '200': {description: Only conversations owned by this verified username and tenant.}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createChatConversation
+      parameters:
+        - {name: Idempotency-Key, in: header, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: {type: string, maxLength: 80}
+      responses:
+        '2XX': {description: Created conversation or same-key replay; includes messages array.}
+        default: {$ref: '#/components/responses/Error'}
+  /chat/conversations/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getChatConversation
+      responses:
+        '200': {description: Conversation with ordered user messages and successful assistant answers.}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteChatConversation
+      responses:
+        '204': {description: Chat content deleted; immutable ledger, receipts and quota retained.}
+        default: {$ref: '#/components/responses/Error'}
+  /chat/conversations/{id}/messages:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: sendChatMessage
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text, provider]
+              properties:
+                text: {type: string, description: At most 4000 UTF-8 bytes.}
+                provider: {type: string, enum: [hopsapi, k1kn]}
+      responses:
+        '2XX':
+          description: Durable chat run; progress is a run snapshot, not token streaming.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation_id, run]
+                properties:
+                  conversation_id: {type: string}
+                  run: {$ref: '#/components/schemas/Run'}
+        default: {$ref: '#/components/responses/Error'}
+  /wallet:
+    get:
+      operationId: getPointWallet
+      parameters:
+        - {name: type, in: query, schema: {type: string, enum: [credit, freeze, charge, release]}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, minimum: 1, maximum: 100}}
+      responses:
+        '200': {description: Tenant-only balance, available and held noncash points and activity.}
+        default: {$ref: '#/components/responses/Error'}
+  /wallet/redeem:
+    post:
+      operationId: redeemPointCode
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string, writeOnly: true, pattern: '^pts_[a-f0-9]{48}$'}
+      responses:
+        '200': {description: Wallet snapshot; same-key same-code replay never credits twice.}
+        default: {$ref: '#/components/responses/Error'}
+  /owner/invites:
+    post:
+      operationId: issueRegistrationInvite
+      responses:
+        '201': {description: Invite code returned once; expires after 24 hours.}
+        default: {$ref: '#/components/responses/Error'}
+  /owner/point-codes:
+    post:
+      operationId: issuePointCode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [points]
+              properties:
+                points: {type: integer, minimum: 1, maximum: 1000}
+      responses:
+        '201': {description: Noncash point code returned once; expires after 24 hours.}
+        default: {$ref: '#/components/responses/Error'}
+  /owner/accounts/{username}/revoke:
+    parameters:
+      - {name: username, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: revokeRegisteredAccount
+      responses:
+        '204': {description: Registered account and its sessions revoked; file owner cannot be revoked here.}
+        default: {$ref: '#/components/responses/Error'}
+  /node/downloads:
+    get:
+      security: []
+      operationId: getNodeDownloads
+      responses:
+        '200': {description: Reviewed immutable portable package metadata; default empty.}
+  /node/downloads/{platform}:
+    get:
+      security: []
+      operationId: downloadNodePackage
+      parameters:
+        - {name: platform, in: path, required: true, schema: {type: string, enum: [windows, linux]}}
+      responses:
+        '200':
+          description: Verified portable package bytes.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '404': {$ref: '#/components/responses/Error'}
+  /nodes/capabilities:
+    get:
+      operationId: getNodeCapabilities
+      responses:
+        '200': {description: Operator-scoped availability and fixed CPU task kinds; see nodes.md.}
+        default: {$ref: '#/components/responses/Error'}
+  /nodes:
+    get:
+      operationId: listNodes
+      responses:
+        '200': {description: Nodes owned by the current verified tenant and username.}
+        default: {$ref: '#/components/responses/Error'}
+  /nodes/pair/{action}:
+    post:
+      operationId: manageNodePairing
+      parameters:
+        - {name: action, in: path, required: true, schema: {type: string, enum: [inspect, approve, cancel]}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_code]
+              properties:
+                user_code: {type: string, writeOnly: true, pattern: '^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$'}
+      responses:
+        '200': {description: Inspection metadata or action status; no node credential.}
+        default: {$ref: '#/components/responses/Error'}
+  /nodes/{id}/revoke:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: revokeNode
+      responses:
+        '204': {description: Node credential revoked and new node work refused.}
+        default: {$ref: '#/components/responses/Error'}
+  /nodes/{id}/tasks:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: listNodeTasks
+      responses:
+        '200': {description: Bounded history for the owned node.}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createFixedNodeTask
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [kind, text]
+                  properties:
+                    kind: {const: cpu-summary-v1}
+                    text: {type: string, minLength: 1, description: At most 4000 UTF-8 bytes of literal input.}
+                - type: object
+                  additionalProperties: false
+                  required: [kind]
+                  properties:
+                    kind: {enum: [cpu-render-v1, cpu-sha256-v1]}
+      responses:
+        '2XX': {description: Fixed CPU task state or exact idempotent replay.}
+        default: {$ref: '#/components/responses/Error'}
+  /nodes/{id}/tasks/{task_id}/cancel:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+      - {name: task_id, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: cancelFixedNodeTask
+      responses:
+        '200': {description: Cancellation/reconciliation state; not independent process release evidence.}
+        default: {$ref: '#/components/responses/Error'}
+  /ledger:
+    get:
+      operationId: getLedger
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+  /assist/recommend:
+    post:
+      operationId: recommendApp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+        default: {$ref: '#/components/responses/Error'}
+  /assist/analyze:
+    post:
+      operationId: analyzeRepository
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo_url]
+              properties:
+                repo_url: {type: string, format: uri}
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+        default: {$ref: '#/components/responses/Error'}
+  /assist/script:
+    post:
+      operationId: generateScript
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product, prompt]
+              properties:
+                product: {type: string}
+                prompt: {type: string}
+                run_id: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/JSON'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  parameters:
+    ID: {name: id, in: path, required: true, schema: {type: string}}
+    ModelServiceID: {name: id, in: path, required: true, schema: {type: string, pattern: '^ms_[a-f0-9]{48}$'}}
+    ModelServiceIfMatch: {name: If-Match, in: header, required: true, schema: {type: string, pattern: '^"[1-9][0-9]*"$'}}
+    AppSessionID: {name: id, in: path, required: true, schema: {type: string, pattern: '^aps_[a-f0-9]{32}$'}}
+    NodeOrigin: {name: Origin, in: header, required: true, schema: {type: string}, description: Exact configured HTTPS origin, not browser credentials.}
+    AppNodeLease: {name: Node-Lease, in: header, required: true, schema: {type: string, pattern: '^ngpu_[a-f0-9]{48}$'}}
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-aetherhub_session
+      description: Cookie mode only. Localhost HTTP preview uses aether_session. Public-bearer mode never sets or accepts cookies.
+    publicBearer:
+      type: http
+      scheme: bearer
+      description: Public-bearer mode only; 15-minute opaque server session and exact HTTPS Origin required for writes.
+    nodeBearer:
+      type: http
+      scheme: bearer
+      description: Node machine credential only; cross-checks exact current account, tenant, and device.
+  requestBodies:
+    ModelServiceMetadataProbe:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            properties:
+              revision: {type: integer, minimum: 1, maximum: 9007199254740991, description: Required when metadata transport is enabled.}
+              consent: {type: boolean, const: true, description: Affirmative consent required before metadata egress.}
+    EmptyAppSessionControl:
+      required: true
+      content:
+        application/json:
+          schema: {type: object, additionalProperties: false}
+  responses:
+    ModelService:
+      description: Safe model service metadata; never a provider credential or billing record.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ModelService'}
+    ModelServiceConnection:
+      description: Successful exact-revision GET models metadata only
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, latency_ms, models]
+            properties:
+              status: {type: string, const: reachable}
+              latency_ms: {type: integer, minimum: 0}
+              models: {type: array, items: {type: string}}
+    ModelInferenceOutput:
+      description: In-memory generated text only. Usage, if present, is provider-reported and not a financial receipt.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [text, wallet_points_charged]
+            properties:
+              text: {type: string, maxLength: 8000}
+              usage: {$ref: '#/components/schemas/ModelProviderUsage'}
+              wallet_points_charged: {type: integer, const: 0}
+    AppSession:
+      description: Account-owned app session snapshot, not independent proof of hardware reclamation
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/AppSession'}
+    JSON:
+      description: Success (projections in integration.md)
+      content:
+        application/json:
+          schema: {type: object}
+    Error:
+      description: Request failed
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message]
+                properties:
+                  code: {type: string}
+                  message: {type: string}
+    GPUJob:
+      description: Sanitized fixed GPU verification snapshot (no lease credential, provider IDs, or unverified receipt assertions)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/GPUJob'}
+    Run:
+      description: Tenant-owned run snapshot
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Run'}
+  schemas:
+    ModelDispatchID:
+      type: string
+      pattern: '^mi_[a-f0-9]{48}$'
+      description: Prefix mi_, 12 lowercase hexadecimal UTC Unix milliseconds, then 36 lowercase hexadecimal characters from 18 random bytes. Active admission age up to 24h and future skew up to 5 min.
+    ModelProviderUsage:
+      type: object
+      required: [input_tokens, output_tokens, total_tokens, source]
+      properties:
+        input_tokens: {type: integer, minimum: 0, maximum: 1000000}
+        output_tokens: {type: integer, minimum: 0, maximum: 600}
+        total_tokens: {type: integer, minimum: 0, maximum: 1000600}
+        source: {type: string, const: provider_reported}
+    ModelUsageEntry:
+      allOf:
+        - {$ref: '#/components/schemas/ModelProviderUsage'}
+        - type: object
+          required: [model_id, purpose, reported_at, wallet_points_charged]
+          properties:
+            model_id: {type: string, pattern: '^mm_[a-f0-9]{48}$'}
+            purpose: {type: string, enum: [chat, copy, livetalking_text, inference_test]}
+            reported_at: {type: string, format: date-time}
+            wallet_points_charged: {type: integer, const: 0}
+    ModelServiceKind: {type: string, enum: [openai, deepseek, hops, k1kn, openai-compatible]}
+    ModelServiceList:
+      type: object
+      required: [available, transport_available, inference_available, platform_manage_available, items]
+      properties:
+        available: {type: boolean}
+        transport_available: {type: boolean}
+        inference_available: {type: boolean, description: Independently enabled for private PostgreSQL personal BYOK only; default false.}
+        platform_manage_available: {type: boolean}
+        items: {type: array, items: {$ref: '#/components/schemas/ModelService'}}
+        default:
+          type: object
+          required: [service_id, model_id]
+          properties:
+            service_id: {type: string, pattern: '^ms_[a-f0-9]{48}$'}
+            model_id: {type: string, pattern: '^mm_[a-f0-9]{48}$'}
+    ModelService:
+      type: object
+      required: [id, name, provider_kind, base_url, scope, credential_configured, revision, enabled, models]
+      properties:
+        id: {type: string, pattern: '^ms_[a-f0-9]{48}$'}
+        name: {type: string}
+        provider_kind: {$ref: '#/components/schemas/ModelServiceKind'}
+        base_url: {type: string, format: uri}
+        scope: {type: string, enum: [personal, platform]}
+        credential_configured: {type: boolean}
+        revision: {type: integer, minimum: 1}
+        enabled: {type: boolean}
+        models:
+          type: array
+          items:
+            type: object
+            required: [id, model, name, enabled]
+            properties:
+              id: {type: string, pattern: '^mm_[a-f0-9]{48}$'}
+              model: {type: string}
+              name: {type: string}
+              enabled: {type: boolean}
+    AppSession:
+      type: object
+      required: [id, app_id, execution, node_id, status, generation, release]
+      properties:
+        id: {type: string, pattern: '^aps_[a-f0-9]{32}$'}
+        app_id: {type: string, const: livetalking}
+        execution: {type: string, const: user_node}
+        node_id: {type: string, pattern: '^node_[a-f0-9]{48}$'}
+        status: {type: string, enum: [PENDING, STARTING, READY, STOPPED, FAILED]}
+        generation: {type: integer, minimum: 1}
+        release: {type: string, enum: [not_claimed, pending, confirmed, unconfirmed]}
+        reason: {type: string}
+    GPUJob:
+      type: object
+      required: [id, status, created_at, updated_at, reservation_expires_at, release_verified]
+      properties:
+        id: {type: string}
+        status: {type: string, enum: [RESERVED, CLAIMED, DISPATCHED, STOPPING, CANCELED, EXPIRED, SUCCEEDED, STOPPED, RECONCILING]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        reservation_expires_at: {type: string, format: date-time}
+        lease_expires_at: {type: string, format: date-time}
+        dispatch_deadline: {type: string, format: date-time}
+        startup_deadline: {type: string, format: date-time}
+        billing_deadline: {type: string, format: date-time, description: Resource protection deadline; not GPU program execution duration.}
+        stop_requested_at: {type: string, format: date-time}
+        execution_started_at: {type: string, format: date-time}
+        execution_finished_at: {type: string, format: date-time}
+        billable_started_at: {type: string, format: date-time}
+        released_at: {type: string, format: date-time}
+        actual_total_fen: {type: integer, minimum: 0, description: Authoritatively verified supplier total CNY fen; not preview points.}
+        release_verified: {type: boolean}
+        error: {type: string}
+        result:
+          type: object
+          required: [source, device, matrix]
+          properties:
+            source: {type: string, const: modal-gpu}
+            device: {type: string}
+            matrix:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items: {type: array, minItems: 2, maxItems: 2, items: {type: integer}}
+    App:
+      type: object
+      required: [id, name, description, version, permissions, kind, category, platform_fee_points, price_points_per_minute, minimum_budget_points, unit]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        description: {type: string}
+        version: {type: string}
+        permissions: {type: array, items: {type: string}}
+        kind: {type: string, enum: [live, copy, offline]}
+        execution: {type: string, const: user_node}
+        capability: {type: string, const: livetalking-cuda-v1}
+        category: {type: string}
+        platform_fee_points: {type: integer, minimum: 0}
+        price_points_per_minute: {type: integer, minimum: 0}
+        minimum_budget_points: {type: integer, minimum: 0}
+        copy_fee_points: {type: integer, minimum: 0}
+        platform_fee_cents: {type: integer, minimum: 0, deprecated: true}
+        price_cents_per_minute: {type: integer, minimum: 0, deprecated: true}
+        unit: {type: string, const: points}
+    LiveTrial:
+      type: object
+      required: [id, instance_id, mode, status, created_at]
+      properties:
+        id: {type: string, pattern: '^trial_[a-f0-9]{48}$'}
+        instance_id: {type: string}
+        mode: {type: string, const: live-trial}
+        status: {type: string, enum: [PENDING, PREPARING, RUNNING, STOPPING, STOPPED, RECONCILING, EXPIRED]}
+        created_at: {type: string, format: date-time}
+        startup_deadline: {type: string, format: date-time}
+        execution_deadline: {type: string, format: date-time}
+        stop_requested_at: {type: string, format: date-time}
+        worker_release_reported_at: {type: string, format: date-time}
+    Mode: {type: string, enum: [demo, live, copy, hopsapi, k1kn]}
+    InstanceInput:
+      type: object
+      properties:
+        name: {type: string}
+        config:
+          type: object
+          properties:
+            product: {type: string}
+            script: {type: string}
+    Run:
+      type: object
+      required: [id, instance_id, app_id, version, mode, status, budget_points, spent_points, permissions, created_at, updated_at, unit]
+      properties:
+        id: {type: string}
+        instance_id: {type: string}
+        app_id: {type: string}
+        version: {type: string}
+        mode: {$ref: '#/components/schemas/Mode'}
+        status: {type: string, enum: [PENDING, PREPARING, RUNNING, STOPPING, SUCCEEDED, STOPPED, FAILED, RECONCILING]}
+        budget_points: {type: integer, minimum: 3}
+        spent_points: {type: integer, minimum: 0}
+        budget_cents: {type: integer, minimum: 3, deprecated: true}
+        spent_cents: {type: integer, minimum: 0, deprecated: true}
+        unit: {type: string, const: points}
+        stop_requested_at: {type: string, format: date-time}
+        released_at: {type: string, format: date-time}
+        result:
+          type: object
+          required: [text, source]
+          properties:
+            text: {type: string}
+            source: {type: string, enum: [template, offline, hopsapi, k1kn]}
+        provider_model: {type: string}
+        permissions: {type: array, items: {type: string}}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        error: {type: string}

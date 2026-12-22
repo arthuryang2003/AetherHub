@@ -1,0 +1,8 @@
+*
+!Dockerfile
+!requirements.txt
+!app.py
+!logic.py
+!upstream.py
+!workflows.py
+!k1kn.py

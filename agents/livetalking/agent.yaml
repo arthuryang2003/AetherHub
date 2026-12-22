@@ -1,0 +1,33 @@
+# Legacy integration-preview manifest for the historical digital-human adapter.
+# The application store's standalone livetalking entry is registered in Core as
+# user_node / livetalking-cuda-v1; this preview manifest does not drive dispatch.
+apiVersion: aethermesh.io/v1
+kind: AgentApp
+metadata:
+  appId: digital-human
+  version: 1.0.0
+  name: 数字人直播工作台
+  sourceRepo: https://github.com/lipku/LiveTalking
+  license: Apache-2.0
+  isSubstantiveFork: false
+  annotations:
+    aethermesh.io/upstream-ref: 6bdf4ddb889e2667508541f2515a756537fc901b
+    aethermesh.io/release-status: integration-preview
+ui:
+  mode: custom_ui
+  entryPath: /
+  supportsBackgroundRun: false
+runtime:
+  boxCompatible: false
+  resources:
+    cpu: '4'
+    memory: 8Gi
+    gpu: rtx4090_1x
+  networkEgressAllowlist: []
+capabilities:
+  models: []
+  platformTools: []
+  userExternalOAuth: []
+billing:
+  mode: pay_as_you_go
+  pricingTier: local_demo

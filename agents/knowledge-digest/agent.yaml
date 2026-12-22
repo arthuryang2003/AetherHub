@@ -1,0 +1,17 @@
+apiVersion: aethermesh.io/v1
+kind: AgentApp
+metadata:
+  appId: knowledge-digest
+  version: 1.0.0
+  name: 知识检索摘要
+  annotations:
+    aethermesh.io/release-status: private-preview
+ui:
+  mode: form
+runtime:
+  networkEgressAllowlist: []
+  handler: builtin/knowledge-digest
+capabilities:
+  models: []
+  platformTools: []
+  userExternalOAuth: []

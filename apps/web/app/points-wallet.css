@@ -1,0 +1,32 @@
+.points-wallet .points-wallet-balances{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0 0 16px}
+.points-wallet-balances dt{color:var(--muted);font-weight:620}
+.points-wallet-balances dd{margin:6px 0 0;font-size:clamp(1.35rem,3vw,2.15rem);font-weight:740;overflow-wrap:anywhere}
+.points-wallet-balances>.panel:first-child dd{color:var(--lime)}
+.points-wallet .points-wallet-panel{display:grid;gap:12px;margin-bottom:14px}
+.points-wallet-panel h2{display:flex;align-items:center;gap:8px}
+.points-wallet-head,.points-wallet-actions,.points-wallet-form{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.points-wallet-head{justify-content:space-between;align-items:center}
+.points-wallet-form>label,.points-wallet-owner-card>label{display:grid;gap:5px;min-width:0;color:var(--muted)}
+.points-wallet-form>label{flex:1 1 235px;max-width:445px}
+.points-wallet-actions>label{display:flex;align-items:center;gap:8px;color:var(--muted)}
+.points-wallet-panel .button{margin:0;min-height:42px}
+.points-wallet-owner-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.points-wallet-owner-card,.points-wallet-issued,.points-wallet-confirm{display:grid;gap:8px;justify-items:start;min-width:0;padding:12px;border:1px solid var(--edge);background:var(--surface-deep);border-radius:9px}
+.points-wallet-owner-card>.points-wallet-form,.points-wallet-owner-card>.points-wallet-confirm{width:100%}
+.points-wallet-owner-card input[type=number]{max-width:140px}
+.points-wallet-issued{border-color:var(--edge-hi)}
+.points-wallet-issued code{overflow-wrap:anywhere;user-select:all;color:var(--lime);font-size:1rem}
+.points-wallet-confirm{border-color:#6d4543;overflow-wrap:anywhere}
+.points-wallet .points-wallet-danger{color:var(--red);border-color:#8a5350}
+.points-wallet-table{border-collapse:collapse;width:100%;table-layout:fixed;text-align:left;font-size:.92rem}
+.points-wallet-table :is(th,td){padding:10px 8px;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+.points-wallet-table th{color:var(--muted);font-weight:620}
+.points-wallet-table :is(th,td):last-child{width:45%}
+@media(max-width:620px){.points-wallet .points-wallet-balances,.points-wallet-owner-grid{grid-template-columns:1fr}.points-wallet-table :is(th,td){padding:8px 4px}.points-wallet-actions{align-items:center}}
+
+
+/* Shared visual system. */
+.points-wallet-balances>.panel{background:linear-gradient(140deg,#15283f,var(--surface) 70%);font-variant-numeric:tabular-nums}
+.points-wallet-balances>.panel:first-child{border-color:var(--edge-hi)}
+.points-wallet-table tbody tr{transition:background .2s}
+.points-wallet-table tbody tr:hover{background:#13243a}

@@ -1,0 +1,17 @@
+apiVersion: aethermesh.io/v1
+kind: AgentApp
+metadata:
+  appId: csv-insights
+  version: 1.0.0
+  name: CSV 数据洞察
+  annotations:
+    aethermesh.io/release-status: private-preview
+ui:
+  mode: form
+runtime:
+  networkEgressAllowlist: []
+  handler: builtin/csv-insights
+capabilities:
+  models: []
+  platformTools: []
+  userExternalOAuth: []
