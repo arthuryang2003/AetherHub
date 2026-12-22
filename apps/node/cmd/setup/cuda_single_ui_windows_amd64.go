@@ -23,7 +23,6 @@ type cudaSingleUI struct {
 }
 
 const (
-	cudaUITitle = "AetherHub Node · CUDA 内部测试版安装"
 	cudaUIIntro = "请完整阅读下方本地条款与官方下载清单。安装或升级需要两项独立确认；回滚不下载。请勿以管理员身份运行。"
 	cudaUIReady = "未开始。关闭窗口不会下载安装、回滚、卸载或启动节点。"
 	cudaUIWait  = "正在执行您选择的操作。请保持此窗口打开，等待操作完成或失败。"
@@ -288,7 +287,7 @@ func (s *cudaSingleWindow) open() (func(), error) {
 		return nil, errGPUWindow
 	}
 	a := s.win
-	name, title := gpuWide("AetherHubInternalCUDASingleSetupV1"), gpuWide(cudaUITitle)
+	name, title := gpuWide(cudaUIClass), gpuWide(cudaUITitle)
 	cursor, _, _ := a.cursor.Call(0, 32512) // IDC_ARROW
 	if cursor == 0 {
 		return nil, errGPUWindow

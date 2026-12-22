@@ -18,27 +18,13 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	cudaOuterProfile      = "internal-cuda-single"
-	cudaOuterApp          = "AetherHubNode-InternalCUDA.exe"
-	cudaTermsFile         = "windows-terms.txt"
-	cudaApprovedNode      = "1d562d67b8d18b94e9ca670296dbdfbd39ca1161b5c9a9c0e0efa60079a36273"
-	cudaApprovedNodeBytes = 7841792
-	cudaApprovedSeed      = "76001cb6879b58af876f7b227a3cf9d868ffa90940f11b065c50e023cf81742f"
-	cudaApprovedMedia     = "04af77c43fddffafedeba0fa40cd275430b7ad8fc93fbe7695afe74b83879fbf"
-	cudaApprovedFileCount = 1098
-)
+const cudaTermsFile = "windows-terms.txt"
 
 var (
+	errCUDASingleBundle = errors.New(cudaBundleError)
 	cudaSingleEmbedded  fs.FS // set only by the independently staged bundle build
-	errCUDASingleBundle = errors.New("未能验证 CUDA 内部安装内容；未执行安装。")
-	cudaVersion         = regexp.MustCompile(`^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$`)
+	cudaVersion         = regexp.MustCompile(cudaVersionPattern)
 	cudaTermsVersion    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,63}$`)
-	cudaNotices         = map[string]string{
-		"WINDOWS-THIRD-PARTY.md": "9d292628e6ceddffd801d43dbbbb7aa9588d567c184f9be66cca6e3c132f9695",
-		"GO-LICENSE.txt":         "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
-		"GO-PATENTS.txt":         "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
-	}
 )
 
 type cudaBundleManifest struct {
@@ -63,7 +49,7 @@ func cudaSum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data))
 
 func cudaTermsOK(body []byte) bool {
 	if len(body) == 0 || len(body) > 32<<10 || !utf8.Valid(body) || bytes.HasPrefix(body, []byte{0xef, 0xbb, 0xbf}) ||
-		!bytes.Contains(body, []byte("NOT APPROVED FOR PUBLICATION")) || !bytes.Contains(body, []byte("deepaifund@gmail.com")) {
+		!cudaProfileTermsOK(body) {
 		return false
 	}
 	for _, r := range string(body) {
@@ -118,7 +104,7 @@ func cudaNodePE(data []byte) bool {
 }
 
 func loadCUDASingleBundle(src fs.FS) (*cudaSingleBundle, error) {
-	if src == nil || !windowsSystemSpeech || seedManifestSHA != cudaApprovedSeed {
+	if src == nil || !windowsSystemSpeech || !cudaProfilePinsOK() || seedManifestSHA != cudaApprovedSeed {
 		return nil, errCUDASingleBundle
 	}
 	manifest, err := cudaReadEmbedded(src, "manifest.json", 2048)
@@ -129,7 +115,7 @@ func loadCUDASingleBundle(src fs.FS) (*cudaSingleBundle, error) {
 	d := json.NewDecoder(bytes.NewReader(manifest))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&m); err != nil || d.Decode(new(any)) != io.EOF || m.Profile != cudaOuterProfile || !cudaVersion.MatchString(m.Version) ||
-		!cudaTermsVersion.MatchString(m.TermsVersion) || !validDigest(m.TermsSHA) || m.NodeSHA != cudaApprovedNode || m.NodeBytes != cudaApprovedNodeBytes ||
+		!cudaTermsVersion.MatchString(m.TermsVersion) || !cudaProfileTermsPinOK(m.TermsVersion, m.TermsSHA) || !validDigest(m.TermsSHA) || m.NodeSHA != cudaApprovedNode || m.NodeBytes != cudaApprovedNodeBytes ||
 		m.SeedSHA != cudaApprovedSeed || m.ActiveSHA != cudaApprovedMedia {
 		return nil, errCUDASingleBundle
 	}
@@ -211,5 +197,5 @@ func loadCUDASingleBundle(src fs.FS) (*cudaSingleBundle, error) {
 func (b *cudaSingleBundle) reviewText() string {
 	raw := strings.ReplaceAll(string(b.terms), "\r\n", "\n")
 	terms := strings.ReplaceAll(strings.ReplaceAll(raw, "\r", "\n"), "\n", "\r\n")
-	return "仅供内部测试 · NOT APPROVED FOR PUBLICATION\r\n发行版：" + b.version + "；本机条款：" + b.termsVersion + "\r\n\r\n" + terms + "\r\n\r\n" + gpuSetupNotice()
+	return cudaReviewHeading + "\r\n发行版：" + b.version + "；本机条款：" + b.termsVersion + "\r\n\r\n" + terms + "\r\n\r\n" + gpuSetupNotice()
 }

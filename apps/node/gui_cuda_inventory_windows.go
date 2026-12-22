@@ -1,4 +1,4 @@
-//go:build windows && aetherhub_node_gui && aetherhub_node_internal_cuda
+//go:build windows && aetherhub_node_gui && (aetherhub_node_internal_cuda || aetherhub_node_cuda_release)
 
 package main
 
@@ -19,8 +19,6 @@ import (
 // case-sensitive slash path relative to local-media; bytewise path sort, LF.
 // The installer-authored python313._pth is included. No proof file from the
 // installation directory, mutable config, or executable probe is trusted.
-const cudaInventorySHA = "04af77c43fddffafedeba0fa40cd275430b7ad8fc93fbe7695afe74b83879fbf"
-const cudaInventoryFiles = 1098
 
 func prepareCUDAMedia(ctx context.Context) (string, func(), error) {
 	self, err := os.Executable()

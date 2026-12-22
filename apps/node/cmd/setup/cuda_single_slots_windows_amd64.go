@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	cudaSlotWorker = "AetherHubNode-InternalCUDA.exe"
+	cudaSlotWorker = cudaOuterApp
 	cudaSlotRecord = "active-slots"
 	cudaSlotLock   = "setup.lock"
 	cudaTreeLimit  = 16384
@@ -272,7 +272,7 @@ func cudaExclusiveFile(parent, name string) (*os.File, error) {
 func (s cudaSlots) operate(create bool, fn func(state cudaSlotState, lifetime *os.File) error) error {
 	app := filepath.Dir(s.Base)
 	local := filepath.Dir(app)
-	if !cudaValidRelease(s.Release) || s.Verify == nil || !cudaLocalPath(s.Base) || filepath.Base(s.Base) != "CUDA" || filepath.Base(app) != "AetherHub" {
+	if !cudaValidRelease(s.Release) || s.Verify == nil || !cudaLocalPath(s.Base) || filepath.Base(s.Base) != cudaInstallDir || filepath.Base(app) != "AetherHub" {
 		return errors.New("invalid reviewed CUDA lifecycle configuration")
 	}
 	if err := cudaSlotVolume(s.Base); err != nil {
@@ -322,7 +322,7 @@ func (s cudaSlots) operate(create bool, fn func(state cudaSlotState, lifetime *o
 		return fmt.Errorf("another CUDA setup operation may be running: %w", err)
 	}
 	defer serial.Close()
-	config := filepath.Join(local, "AetherHubNode")
+	config := filepath.Join(local, cudaLifecycleDir)
 	if err := os.Mkdir(config, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}

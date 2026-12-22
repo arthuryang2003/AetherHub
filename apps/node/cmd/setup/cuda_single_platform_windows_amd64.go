@@ -340,12 +340,12 @@ func setupEntry() {
 		os.Exit(2)
 	}
 	if len(os.Args) != 1 {
-		a.showError(errCUDASingleBundle)
+		a.showErrorWithTitle(errCUDASingleBundle, cudaErrorTitle)
 		os.Exit(2)
 	}
 	bundle, e := loadCUDASingleBundle(cudaSingleEmbedded)
 	if e != nil {
-		a.showError(e)
+		a.showErrorWithTitle(e, cudaErrorTitle)
 		os.Exit(2)
 	}
 	makeSlots := func() (cudaSlots, error) {
@@ -353,7 +353,7 @@ func setupEntry() {
 		if e != nil {
 			return cudaSlots{}, e
 		}
-		return cudaSlots{Base: filepath.Join(base, "AetherHub", "CUDA"), Release: bundle.release, Verify: bundle.verifySlot,
+		return cudaSlots{Base: filepath.Join(base, "AetherHub", cudaInstallDir), Release: bundle.release, Verify: bundle.verifySlot,
 			Prepare: func(stage string) error {
 				outer, err := os.Executable()
 				if err != nil {
@@ -384,7 +384,7 @@ func setupEntry() {
 		Uninstall: invoke(func(s cudaSlots) error { return s.Uninstall() }),
 		Launch:    invoke(func(s cudaSlots) error { return s.Launch(cudaShellOpen) }),
 	}); err != nil {
-		a.showError(err)
+		a.showErrorWithTitle(err, cudaErrorTitle)
 		os.Exit(2)
 	}
 }

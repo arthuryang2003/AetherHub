@@ -157,7 +157,11 @@ func (a *gpuWin) showText(window uintptr, text string) {
 }
 
 func (a *gpuWin) showError(err error) {
-	p, title := gpuWide(err.Error()), gpuWide(gpuSetupTitle)
+	a.showErrorWithTitle(err, gpuSetupTitle)
+}
+
+func (a *gpuWin) showErrorWithTitle(err error, caption string) {
+	p, title := gpuWide(err.Error()), gpuWide(caption)
 	a.messageBox.Call(0, uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(title)), 0x10) // MB_ICONERROR
 }
 
