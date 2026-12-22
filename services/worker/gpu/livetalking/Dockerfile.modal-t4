@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1.7
+# Build locally only (linux/amd64). Merely checking this recipe needs no cloud.
+FROM nvidia/cuda:12.4.1-devel-ubuntu22.04@sha256:5645fec64549cc35930eee9d85aafd2b0006c0c3f22632be5a1d85e2604e9749 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake ca-certificates patch \
+    && rm -rf /var/lib/apt/lists/*
+COPY avatar.cu /src/aether/avatar.cu
+RUN mkdir -p /out/bin && nvcc --version | grep -F 'release 12.4' \
+    && nvcc -O2 -std=c++14 -gencode arch=compute_75,code=sm_75 /src/aether/avatar.cu -o /out/bin/avatar-t4 \
+    && cuobjdump --list-elf /out/bin/avatar-t4 | grep -F 'sm_75'
+ADD --checksum=sha256:cd83f84c4e495f281ac14e919aecf2834306ec1ea1b498de8ef6000f3a0f90de https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/4870adfa25b1a32b4361592f1be8a40337c58d6c /src/espeak-ng.tar.gz
+COPY espeak-offline-deps.patch /src/espeak-offline-deps.patch
+RUN mkdir -p /src/espeak-ng /out/voice /out/licenses \
+    && tar -xf /src/espeak-ng.tar.gz -C /src/espeak-ng --strip-components=1 \
+    && patch -d /src/espeak-ng -p1 < /src/espeak-offline-deps.patch \
+    && cmake -S /src/espeak-ng -B /src/voice-build -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=/out/voice -DBUILD_SHARED_LIBS=OFF \
+      -DUSE_MBROLA=OFF -DUSE_LIBSONIC=OFF -DUSE_LIBPCAUDIO=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+    && cmake --build /src/voice-build -j2 && cmake --install /src/voice-build \
+    && test -r /out/voice/share/espeak-ng-data/cmn_dict \
+    && cp /src/espeak-ng.tar.gz /out/licenses/espeak-ng-corresponding-source.tar.gz \
+    && cp /src/espeak-offline-deps.patch /out/licenses/espeak-offline-deps.patch
+
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04@sha256:cff3a0d82d2c2b47bab252d67fa9b34a20ef4c50781d98501b5c7367ea9afd10
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv coreutils libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/* && python3 -m venv /opt/media-venv \
+    && /opt/media-venv/bin/python -c 'import sys; assert sys.version_info[:2] == (3, 10)'
+COPY modal-t4.wheels.txt /opt/media/wheels.txt
+RUN /opt/media-venv/bin/python -m pip --disable-pip-version-check install --no-cache-dir \
+    --index-url https://pypi.org/simple --require-hashes --only-binary=:all: -r /opt/media/wheels.txt
+WORKDIR /opt/media
+COPY --from=build /out/ /opt/media/
+COPY engine.py linux-entrypoint.sh /opt/media/
+COPY upstream/ /opt/media/upstream/
+COPY assets/avatar.json /opt/media/assets/avatar.json
+RUN chmod 0555 /opt/media/linux-entrypoint.sh \
+    && find /opt/media -type f -not -perm /111 -exec chmod 0444 {} + \
+    && /opt/media-venv/bin/python -I -B -c 'import cv2,numpy,PIL,tqdm' \
+    && cd /opt/media/voice/share \
+    && printf '%s' '本地中文测试。' | /opt/media/voice/bin/espeak-ng --path=. --stdin -b 1 -v cmn --stdout > /tmp/aether-probe.wav \
+    && /opt/media-venv/bin/python -B -c 'import wave; w=wave.open("/tmp/aether-probe.wav"); assert w.getframerate()==22050 and len(w.readframes(22050))>10000' \
+    && rm /tmp/aether-probe.wav \
+    && dpkg-query -W > /opt/media/os-package-inventory.tsv && chmod 0444 /opt/media/os-package-inventory.tsv
+USER 65534:65534
+ENTRYPOINT ["/opt/media/linux-entrypoint.sh"]

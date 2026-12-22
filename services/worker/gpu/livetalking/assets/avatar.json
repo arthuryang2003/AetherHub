@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "colors": {
+    "background": "#101B2B",
+    "panel": "#22364A",
+    "halo": "#416B74",
+    "clothes": "#286664",
+    "skin": "#BF886D",
+    "shadow": "#86514C",
+    "hair": "#2B2936",
+    "eye": "#191D28",
+    "lip": "#813D49",
+    "mouth": "#411D2B",
+    "teeth": "#FFF2DE"
+  }
+}

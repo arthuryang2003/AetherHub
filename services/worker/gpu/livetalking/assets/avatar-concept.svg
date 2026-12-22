@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" role="img" aria-labelledby="title desc">
+  <title id="title">Linfen — original fictional adult avatar concept</title>
+  <desc id="desc">Vector concept for a stylized adult virtual presenter with asymmetric dark hair and a teal coat. This static design reference is not a runtime frame.</desc>
+  <rect width="320" height="180" fill="#101B2B"/>
+  <rect x="36" y="12" width="248" height="156" rx="19" fill="#22364A"/>
+  <circle cx="160" cy="85" r="55" fill="#416B74"/>
+  <path fill="#286664" d="M94 168c4-21 18-35 47-42h38c28 7 43 20 47 42z"/>
+  <path fill="#22364A" d="m140 131 20 21 20-21 10 8-23 29h-14l-23-29z"/>
+  <path fill="#86514C" d="M147 108h26l4 25-17 10-17-10z"/>
+  <path fill="#2B2936" d="M116 83c0-35 15-52 43-52 20 0 37 10 42 24 4 10 2 26-2 37l-13 23-60-8z"/>
+  <path fill="#86514C" d="M123 80c-8-3-10 5-5 15l8 4zm73 0c8-3 10 5 5 15l-8 4z"/>
+  <path fill="#BF886D" d="M123 73c21 0 40-9 50-20 5 10 12 16 24 19l-2 26c-1 15-18 29-34 29s-33-13-37-28z"/>
+  <path fill="none" stroke="#2B2936" stroke-width="3" stroke-linecap="round" d="M134 80q7-4 15-1m20 0q8-4 15 0"/>
+  <ellipse cx="142" cy="87" rx="4" ry="2.5" fill="#191D28"/>
+  <ellipse cx="176" cy="87" rx="4" ry="2.5" fill="#191D28"/>
+  <path fill="none" stroke="#86514C" stroke-width="2" stroke-linecap="round" d="m160 86-4 12 6 1"/>
+  <path fill="#813D49" d="M148 106c4 0 7-2 12 0 5-2 8 0 12 0-3 8-19 11-24 0z"/>
+  <path fill="#411D2B" d="M151 107q9 3 18 0-5 8-18 0z"/>
+  <path fill="#FFF2DE" d="M153 108q8 2 14 0l-2 2h-10z"/>
+</svg>

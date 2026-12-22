@@ -1,0 +1,3 @@
+# Local, separately obtained dependencies and smoke outputs (not redistributed).
+/.tts-check/
+/__pycache__/

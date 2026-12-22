@@ -1,0 +1,38 @@
+# Node-owned LiveTalking sidecar
+
+This sidecar runs only on the user's Windows/Linux NVIDIA workstation, behind AetherHub Node. Its renderer is our original fictional avatar; it uses the pinned Apache-2.0 LiveTalking orchestration, not any upstream neural model or recorded image/voice. Local Mandarin drives the mouth: the maintained Windows kit uses the installed Microsoft Huihui Desktop voice, while the Linux path uses eSpeak NG. The historical Windows eSpeak kit is not a maintained prerequisite or release candidate. The sidecar never knows a Node ID, URL, API credentials, tenant, or relay token, and does not make network calls, record media, or accept arbitrary code/arguments. If hardware or dependencies are missing, `probe` fails and Node must not advertise the capability. This is not the historical one-shot operator runner.
+
+## Fixed package layout
+
+```text
+local-media/
+  aetherhub-media[.exe]         # build the sidecar-launcher Go module
+  engine/
+    sidecar.py
+    engine.py
+    upstream/                   # include upstream LICENSE and all vendored modules
+    assets/avatar.json
+  python/python.exe              # Windows x64 trusted portable CPython
+  python/bin/python3             # Linux x64 trusted relocatable CPython instead
+  renderer/avatar[.exe]          # native nvcc build of avatar.cu
+  voice/aetherhub-system-voice.exe # maintained Windows x64 authored System.Speech adapter
+  voice/espeak-ng                 # Linux: separately obtained verified eSpeak NG
+  voice/espeak-ng-data/           # Linux: matching cmn dictionary, phonemes and voice definition
+```
+
+Only one interpreter layout exists on each platform. The launcher resolves paths from its own executable and runs that package's Python with `-I -u -B`; interpreter and script paths must resolve within the package. Package an isolated interpreter and its pinned wheels, not an Anaconda/system-site-packages or copied venv tied to a developer host. Do not bundle a driver. Build using `go build -trimpath -buildvcs=false -o <staging-path> .` in `sidecar-launcher/` with `CGO_ENABLED=0`, Go and toolkit versions recorded and Windows/Linux architectures set explicitly; native renderer builds use `nvcc -O2 -std=c++14 --cudart static … avatar.cu -o avatar[.exe]`. Emit target SM/PTX entries appropriate for the supported compatibility matrix, verify against the actual intended driver/compute capability, and record toolkit, flags and hashes in the immutable component manifest. Do not label a WSL or cross-build as native Linux acceptance. `probe` is the definitive local hardware/dependency check, not a substitute for clean-package acceptance per OS.
+
+The maintained Windows setup pins and verifies official CPython 3.13.17 and the exact NumPy, OpenCV-headless, tqdm and Colorama wheels before extraction. Windows encodes fixed 320×180 BGR frames with OpenCV and does not use Pillow. Speech depends on the workstation's .NET Framework `System.Speech` (qualified on 4.8.1) and the exact enabled Microsoft Huihui Desktop (`zh-CN`) SAPI voice; the authored helper's `check` operation is inventory only. Use supported Windows Settings for local voice installation and verify as the Node user; no registry aliases or alternate voices. Setup ships no Microsoft speech engine, assembly or voice data. Linux continues to use its independently reviewed Python/wheel and eSpeak NG binary/data path; the legacy experimental runner has its own requirements. Preserve exact vendor and transitive notices. Nothing downloads or installs on job claim or in the Node service.
+
+The public Node archive budget is 16 MiB. The Windows core archive is not independently GPU ready: one user-initiated setup operation verifies the smaller media seed plus about 72 MB of separate authenticated Python/wheel inputs. Users do not need Go, NVCC or MSVC to run a prebuilt kit. Linux still requires an independently verified relocatable CPython, native Linux/amd64 NVIDIA renderer and matching offline eSpeak binary/data. Do not expose either as available until exact clean-platform setup, artifact integrity, licensing and real probes are independently verified.
+
+## Private IPC (Node → child)
+
+Invoke exactly `aetherhub-media probe` or `aetherhub-media run`. Before sending `BOOT\n`, Node establishes a process-tree boundary and deadline (Windows Job Object assigned before resume; native Linux new process group + parent-death SIGTERM; the launcher checks it is the group leader and propagates termination to the owned group with SIGKILL). The unchanged auth/renew logic and cleanup watchdog belong to Node, not this sidecar. The launcher and descendants do not detach. Pipe bytes only, no public listener; the launcher clears environment variables beyond a narrow runtime allowlist. There are no alternate app or path selection arguments.
+
+- `probe`: send the five byte BOOT line. Only success is valid single `{"capability":"livetalking-cuda-v1","available":true}` followed by EOF/exit 0. It exercises actual CUDA, at least two different rendered JPEG frames, non-silent Mandarin PCM, and successful renderer context cleanup. Node also confirms the owned process tree is empty. A missing renderer, voice, platform-specific voice data, unsupported driver or absent output fails closed; never register based solely on file presence.
+- `run`: send BOOT and wait for `{"type":"ready"}`. Then send at most 4096 bytes per UTF-8 LF NDJSON command including the delimiter: `{"type":"speak","utterance":2,"text":"您好"}`, `{"type":"interrupt","utterance":3}`, or `{"type":"stop","utterance":0}`. Nonterminal generations are strictly increasing positive safe JSON integers. Speaker text ≤120 Unicode code points and ≤600 UTF-8 bytes, nonblank and no Unicode control code points; bad data or overlong speech faults rather than being truncated. Duplicate keys, unknown fields/types, malformed framing and overproducing the two-entry command queue fail closed.
+- Output is limited to 32768 bytes per ASCII JSON line including LF. `{"type":"packet","utterance":2,"jpeg":"…","pcm":"…","final":false}` pairs one 320×180 JPEG ≤20 KiB and exactly 3200 bytes of signed LE PCM16 at 16 kHz mono (100 ms). `final` marks only the last pair for that utterance. Node does pacing, origin traffic, generation revalidation and splitting into canonical Core events. Always drop older generations after a new command; don't rely on the ordering of bytes already in flight. There is no recording, background queue buildup or prerecorded fallback. Utterances get bounded WAV/PCM output and a short synthesis timeout. Long sessions do not use the historical renderer's 300-frame cutoff; trusted Node lease/watchdog still limits their lifetime.
+- Stop/EOF causes local cleanup; `{"type":"released"}` appears only after clean engine/CUDA reset and exit success. A signal, killed renderer, blocked pipe or missing marker is not a clean reset and must be handled by Node containment. Node may report a release only after it has independently verified zero owned child processes. Do not capture operational stdout/stderr contents; synthetic QA may report aggregate/media hashes without recording customer text, frames or audio.
+
+Pure protocol checks: `python -B -m unittest test_sidecar`. The native Windows synthetic QA helper `smoke_node_sidecar_windows.py <absolute-aetherhub-media.exe>` requires explicit exclusive GPU authorization; it runs a bounded probe and sustained renderer session without endpoint traffic or user credentials. Its successful result is workstation evidence only, not package portability, an integrated TLS claim or authorization for deployment.
