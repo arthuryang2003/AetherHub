@@ -132,14 +132,17 @@ func loadCoreConfig(role string) (coreConfig, error) {
 		default:
 			return c, errors.New("CORE_NODE_GPU_WINDOWS_ONLY must be 0 or 1")
 		}
-		testDir, testPin, testAccount := os.Getenv("CORE_WINDOWS_TEST_DOWNLOAD_DIR"), os.Getenv("CORE_WINDOWS_TEST_APPROVAL_SHA256"), os.Getenv("CORE_WINDOWS_TEST_ACCOUNT")
-		if testDir != "" || testPin != "" || testAccount != "" {
+		if os.Getenv("CORE_WINDOWS_TEST_ACCOUNT") != "" {
+			return c, errors.New("obsolete single-account Windows test approval cannot be used")
+		}
+		testDir, testPin, policy := os.Getenv("CORE_WINDOWS_TEST_DOWNLOAD_DIR"), os.Getenv("CORE_WINDOWS_TEST_APPROVAL_SHA256"), os.Getenv("CORE_WINDOWS_TEST_DISTRIBUTION_POLICY")
+		if testDir != "" || testPin != "" || policy != "" {
 			if len(c.nodeDownloads) != 0 || !c.publicBearer || c.mode != modePrivate || strings.TrimSpace(c.dsn) == "" ||
 				!c.nodesEnabled || !c.nodeGPUWindowsOnly || os.Getenv("CORE_NODE_GPU_ENABLED") != "1" ||
-				testAccount == "" || testAccount != c.nodeOperator {
-				return c, errors.New("Windows test download requires its own exclusive public PostgreSQL configuration and the designated Windows GPU operator")
+				policy != windowsTestPolicy {
+				return c, errors.New("Windows test download requires exclusive public PostgreSQL and the approved multiuser opt-in policy")
 			}
-			c.nodeDownloads, err = loadApprovedWindowsTester(testDir, testPin, testAccount)
+			c.nodeDownloads, err = loadApprovedWindowsTester(testDir, testPin, policy)
 			if err != nil {
 				return c, err
 			}

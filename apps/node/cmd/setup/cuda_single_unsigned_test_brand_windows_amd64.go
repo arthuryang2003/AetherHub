@@ -17,14 +17,16 @@ const (
 )
 
 func cudaProfileTermsPinOK(version, pin string) bool {
-	return strings.HasPrefix(version, "cuda-unsigned-test-") && version == cudaReleaseTermsVersion && pin == cudaReleaseTermsSHA
+	const prefix = "cuda-unsigned-test-"
+	return strings.HasPrefix(version, prefix) && len(version) > len(prefix) && version == cudaReleaseTermsVersion && pin == cudaReleaseTermsSHA
 }
 
 func cudaProfileTermsOK(body []byte) bool {
+	const heading = "AETHERHUB CUDA UNSIGNED OPT-IN TEST\nTerms provenance: TEST FINAL\n" +
+		"Distribution policy: active-registered-opt-in-v1\n"
 	value := strings.ReplaceAll(string(body), "\r\n", "\n")
-	rest, ok := strings.CutPrefix(value, "AETHERHUB CUDA UNSIGNED OPT-IN TEST\n")
-	line, remaining, separated := strings.Cut(rest, "\n")
-	return ok && separated && (line == "Terms provenance: TEST DRAFT" || line == "Terms provenance: TEST FINAL") &&
+	remaining, ok := strings.CutPrefix(value, heading)
+	return ok &&
 		strings.Contains(strings.ToLower(remaining), "unsigned test") && strings.Contains(remaining, "未签名测试") &&
 		strings.Contains(remaining, "SmartScreen")
 }

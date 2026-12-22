@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restricted unsigned Windows CUDA test assembler (not the production channel)."""
+"""Registered-user opt-in unsigned CUDA test assembler (not production)."""
 import importlib.util
 from pathlib import Path
 import sys

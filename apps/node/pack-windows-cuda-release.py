@@ -17,7 +17,7 @@ import zipfile
 NODE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(NODE / "qa" / "windows-prerelease"))
-from cuda_build_input_preflight import check_inputs, release, validate_unsigned_test_terms
+from cuda_build_input_preflight import TESTER_DISTRIBUTION_POLICY, check_inputs, release, validate_unsigned_test_terms
 
 APP = "AetherHubNode-CUDA.exe"
 TERMS = "windows-terms.txt"
@@ -112,8 +112,9 @@ def assemble(args, *, unsigned_test=False):
     keys = {"schema", "profile", "version", "terms_version", "terms_sha256", "evidence_index_sha256", "gui_sha256", "gui_bytes",
             "seed_sha256", "active_sha256", "active_files", "notices_sha256"}
     if unsigned_test:
-        keys |= {"audience", "audience_sha256", "terms_status"}
-    if (type(a) is not dict or a.keys() != keys or type(a["schema"]) is not int or a["schema"] != 1 or a["profile"] != profile or
+        keys |= {"distribution_policy", "terms_status"}
+    schema = 2 if unsigned_test else 1
+    if (type(a) is not dict or a.keys() != keys or type(a["schema"]) is not int or a["schema"] != schema or a["profile"] != profile or
             type(a["version"]) is not str or not release.VERSION.fullmatch(a["version"]) or type(a["terms_version"]) is not str or
             not release.TERMS_VERSION.fullmatch(a["terms_version"]) or
             any(not pinned(a[k]) for k in ("terms_sha256", "evidence_index_sha256", "gui_sha256", "seed_sha256", "active_sha256")) or
@@ -122,17 +123,16 @@ def assemble(args, *, unsigned_test=False):
             type(a["notices_sha256"]) is not dict or a["notices_sha256"].keys() != NOTICE_VARS.keys() or
             any(not pinned(pin) for pin in a["notices_sha256"].values())):
         raise ValueError("invalid CUDA approval index, or it selects known internal bytes")
-    if unsigned_test and (a["audience"] != "restricted-opt-in" or not pinned(a["audience_sha256"]) or
-                          a["terms_status"] not in ("draft", "final")):
-        raise ValueError("distinct restricted opt-in test-distribution scope and terms provenance are required")
+    if unsigned_test and (a["distribution_policy"] != TESTER_DISTRIBUTION_POLICY or a["terms_status"] != "final"):
+        raise ValueError("multiuser registered opt-in scope and final test terms are required")
     if unsigned_test and (a["seed_sha256"] == "4a91b32d7d4e365bf2efb0f6f987e691b1e03c1ff724de1ba188d143ce69849e" or
                           a["active_sha256"] == "c7c3ea4fdf09a25414731efc3a1900193d0c0caf55fa74aa82a341e385bd422b"):
         raise ValueError("cannot relabel the existing local-review-only media artifact")
     check_inputs(root / "licensing", a["evidence_index_sha256"], a["terms_sha256"], a["version"], a["terms_version"],
-                 tester_terms_status=a.get("terms_status") if unsigned_test else None)
+                 unsigned_test=unsigned_test)
     terms = exact_bytes(root / "licensing" / TERMS, a["terms_sha256"], 32 << 10)
     if unsigned_test:
-        validate_unsigned_test_terms(terms, a["terms_version"], a["terms_status"])
+        validate_unsigned_test_terms(terms, a["terms_version"])
     else:
         release.validate_terms(terms, a["terms_version"])
     text = terms.decode("utf-8")
@@ -222,8 +222,8 @@ def assemble(args, *, unsigned_test=False):
                       terms_version=a["terms_version"], terms_sha256=a["terms_sha256"], terms_bytes=len(terms),
                       installer=target.name, installer_sha256=release.sha(candidate), installer_bytes=len(candidate), sources=source_hashes)
         if unsigned_test:
-            record.update(unsigned=True, audience=a["audience"], audience_sha256=a["audience_sha256"],
-                          terms_status=a["terms_status"], terms_size_bytes=record.pop("terms_bytes"))
+            record.update(unsigned=True, manifest_schema=4, distribution_policy=TESTER_DISTRIBUTION_POLICY,
+                          terms_status="final", terms_size_bytes=record.pop("terms_bytes"))
         name = "UNSIGNED-TEST-ASSEMBLY-RECORD.json" if unsigned_test else "UNSIGNED-CANDIDATE-RECORD.json"
         (out / name).write_bytes((json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     except BaseException:
@@ -233,7 +233,7 @@ def assemble(args, *, unsigned_test=False):
 
 
 def main(*, unsigned_test=False):
-    p = argparse.ArgumentParser(description="Assemble a restricted unsigned opt-in tester build." if unsigned_test else __doc__)
+    p = argparse.ArgumentParser(description="Assemble an unsigned registered-user opt-in tester build." if unsigned_test else __doc__)
     p.add_argument("--go", required=True, help="reviewed local Windows go.exe")
     p.add_argument("--approved-inputs", required=True, help="immutable local directory from the independent custodian")
     p.add_argument("--expected-approval-sha256", required=True, help="independently conveyed SHA-256 of the exact assembly approval index")

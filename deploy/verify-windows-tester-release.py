@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only, offline integrity check of the account-restricted unsigned tester bundle."""
+"""Read-only, offline integrity check of the multiuser opt-in unsigned tester bundle."""
 
 import argparse
 import importlib.util
@@ -12,12 +12,14 @@ v2 = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(v2)
 
 PACKAGE = 'aether-node-windows-amd64-cuda-unsigned-test.exe'
-TERMS_HEADER = 'AETHERHUB CUDA UNSIGNED OPT-IN TEST\nTerms provenance: TEST FINAL\n'
+POLICY = 'active-registered-opt-in-v1'
+TERMS_HEADER = ('AETHERHUB CUDA UNSIGNED OPT-IN TEST\nTerms provenance: TEST FINAL\n'
+                'Distribution policy: ' + POLICY + '\n')
 
 
-def verify(root, manifest_pin, audience_pin):
-    if not all(v2.DIGEST.fullmatch(pin) for pin in (manifest_pin, audience_pin)):
-        raise ValueError('independent exact manifest and account audience SHA-256 are required')
+def verify(root, manifest_pin, policy):
+    if not v2.DIGEST.fullmatch(manifest_pin) or policy != POLICY:
+        raise ValueError('independent exact manifest SHA-256 and multiuser opt-in policy are required')
     root = v2.physical_dir(root)
     names = {PACKAGE, v2.TERMS, v2.MANIFEST}
     if {p.name for p in root.iterdir()} != names:
@@ -28,16 +30,16 @@ def verify(root, manifest_pin, audience_pin):
     data = v2.strict_json(manifest)
     fields = {'schema': int, 'version': str, 'profile': str, 'terms_version': str,
               'terms_sha256': str, 'sha256': str, 'size_bytes': int, 'unsigned': bool,
-              'audience_sha256': str, 'terms_size_bytes': int}
+              'distribution_policy': str, 'terms_size_bytes': int}
     if (type(data) is not dict or data.keys() != fields.keys() or
             any(type(data[k]) is not t for k, t in fields.items()) or
-            data['schema'] != 3 or data['profile'] != 'cuda-unsigned-test' or data['unsigned'] is not True or
-            data['audience_sha256'] != audience_pin or not v2.VERSION.fullmatch(data['version']) or
+            data['schema'] != 4 or data['profile'] != 'cuda-unsigned-test' or data['unsigned'] is not True or
+            data['distribution_policy'] != policy or not v2.VERSION.fullmatch(data['version']) or
             not v2.TERMS_VERSION.fullmatch(data['terms_version']) or
             not data['terms_version'].startswith('cuda-unsigned-test-') or
             data['terms_version'] == 'cuda-unsigned-test-' or
             not 0 < data['size_bytes'] <= v2.LIMIT or not 0 < data['terms_size_bytes'] <= 32768):
-        raise ValueError('invalid tester manifest schema, profile, version, audience, or size')
+        raise ValueError('invalid tester manifest schema, profile, version, policy, or size')
     terms = v2.read_regular(root / v2.TERMS, 32768)
     text = terms.decode('utf-8')
     if (not text.replace('\r\n', '\n').startswith(TERMS_HEADER) or
@@ -61,10 +63,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('release_directory')
     parser.add_argument('--expected-manifest-sha256', required=True)
-    parser.add_argument('--expected-audience-sha256', required=True)
+    parser.add_argument('--expected-distribution-policy', required=True)
     args = parser.parse_args()
     try:
-        verify(args.release_directory, args.expected_manifest_sha256, args.expected_audience_sha256)
+        verify(args.release_directory, args.expected_manifest_sha256, args.expected_distribution_policy)
     except (OSError, ValueError) as exc:
         print(f'Windows tester integrity check failed: {exc}', file=sys.stderr)
         return 1

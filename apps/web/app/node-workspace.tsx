@@ -182,7 +182,7 @@ function NodeWorkspaceView({signedIn,signIn,showPairFirst,ownedGPUAvailable=fals
     catch(error){if(current.current){if(!definitive(error))setCancelUnknown(prior=>new Set([...prior,task.id]));setNotice({level:'error',text:definitive(error)?nodeError(error):'取消回执不明确，只查询状态，不会自动重发。'});void readTasks(task.node_id);}}
     finally{end();}
   };
-  const release=(downloadSecure&&Array.isArray(caps?.downloads)?caps.downloads:[]).map(verifiedWindowsRelease).find((item):item is WindowsRelease=>item!==null);
+  const release=(downloadSecure&&Array.isArray(caps?.downloads)?caps.downloads:[]).map(verifiedWindowsRelease).find((item):item is WindowsRelease=>item!==null&&(signedIn||item.profile!=='cuda-unsigned-test'));
 
   return <section className="node-workspace page-enter" aria-label="我的算力节点"><header className="node-hero"><div><div className="eyebrow"><Box size={16}/> AETHERHUB / LOCAL NODES</div><h1>我的算力节点<span>.</span></h1><p>将你控制的 Windows 或 Linux 设备连入工作区。浏览器批准设备，节点只向平台出站连接；固定任务由你确认，不开放远程终端。</p></div><span className="pill"><Shield size={14}/> 仅自有设备 · 不申请云算力</span></header>
     {notice&&<p className={`banner ${notice.level==='error'?'error':'success'}`} role={notice.level==='error'?'alert':'status'}>{notice.text}</p>}

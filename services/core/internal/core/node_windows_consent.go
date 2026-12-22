@@ -28,7 +28,12 @@ func (v nodeDownloadView) matchesConsent(in windowsConsentInput) bool {
 }
 
 func windowsConsentFromRequest(r *http.Request) (windowsConsentInput, error) {
+	return windowsConsentForRelease(r, false)
+}
+
+func windowsConsentForRelease(r *http.Request, tester bool) (windowsConsentInput, error) {
 	var in windowsConsentInput
+	var unsignedRiskAccepted bool
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		return in, errors.New("invalid consent type")
@@ -44,6 +49,9 @@ func windowsConsentFromRequest(r *http.Request) (windowsConsentInput, error) {
 	}
 	fields := map[string]any{"accepted": &in.Accepted, "version": &in.Version, "sha256": &in.SHA256,
 		"terms_version": &in.TermsVersion, "terms_sha256": &in.TermsSHA256, "manifest_sha256": &in.ManifestSHA256}
+	if tester {
+		fields["unsigned_risk_accepted"] = &unsignedRiskAccepted
+	}
 	for d.More() {
 		key, err := d.Token()
 		name, ok := key.(string)
@@ -55,7 +63,7 @@ func windowsConsentFromRequest(r *http.Request) (windowsConsentInput, error) {
 	}
 	closeObj, err := d.Token()
 	if err != nil || closeObj != json.Delim('}') || len(fields) != 0 || !errors.Is(d.Decode(new(any)), io.EOF) ||
-		!in.Accepted || !windowsReleaseVersion.MatchString(in.Version) || !windowsReleaseDigest.MatchString(in.SHA256) ||
+		!in.Accepted || (tester && !unsignedRiskAccepted) || !windowsReleaseVersion.MatchString(in.Version) || !windowsReleaseDigest.MatchString(in.SHA256) ||
 		!windowsTermsVersion.MatchString(in.TermsVersion) || !windowsReleaseDigest.MatchString(in.TermsSHA256) || !windowsReleaseDigest.MatchString(in.ManifestSHA256) {
 		return in, errors.New("invalid explicit consent")
 	}
@@ -66,8 +74,7 @@ func (a *API) downloadableWindows(c *gin.Context) (nodeArtifact, *PGStore, error
 	v, ok := a.NodeDownloads["windows"]
 	pg, durable := a.Engine.Store.(*PGStore)
 	if !a.PublicBearer || !ok || !durable || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery ||
-		v.View.TermsVersion == "" || len(v.terms) == 0 || (v.View.cuda() && a.NodeGPUSuspended) ||
-		!v.availableTo(c.GetString(usernameKey), true) {
+		v.View.TermsVersion == "" || len(v.terms) == 0 || (v.View.cuda() && a.NodeGPUSuspended) {
 		return nodeArtifact{}, nil, missing()
 	}
 	return v, pg, nil
@@ -90,7 +97,7 @@ func (a *API) windowsDownloadAdmission(c *gin.Context, pg *PGStore, artifact nod
 		if err := a.checkStoredActor(c, state); err != nil {
 			return err
 		}
-		if view.Profile == windowsTestProfile && !artifact.availableTo(c.GetString(usernameKey), a.nodeOperator(c, state)) {
+		if view.Profile == windowsTestProfile && !a.nodeOperator(c, state) {
 			return missing()
 		}
 		args := []any{ns, c.GetString(usernameKey), tenantOf(c), view.Version, view.SHA256, view.TermsVersion, view.TermsSHA256, view.ManifestSHA256}
@@ -119,7 +126,7 @@ func (a *API) windowsTerms(c *gin.Context) {
 			if err := a.checkStoredActor(c, s); err != nil {
 				return err
 			}
-			if v.View.Profile == windowsTestProfile && !v.availableTo(c.GetString(usernameKey), a.nodeOperator(c, s)) {
+			if v.View.Profile == windowsTestProfile && !a.nodeOperator(c, s) {
 				return missing()
 			}
 			return nil
@@ -138,7 +145,7 @@ func (a *API) windowsConsent(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	in, err := windowsConsentFromRequest(c.Request)
+	in, err := windowsConsentForRelease(c.Request, v.View.Profile == windowsTestProfile)
 	if err != nil {
 		respondError(c, problem(400, "windows_consent_invalid", "Explicit acceptance and exact release identifiers required"))
 		return

@@ -1,12 +1,12 @@
 # AetherHub｜出站自有节点 0.2
 
-Windows / Linux amd64 节点主动向 [既有 HTTPS 入口](https://43.142.18.248:18443/) 出站，使用平台证书信任；不开端口、不提权、不自启，不接受任意命令、工具、外部模型、下载执行、文件路径或 URL。配置的文件所有者及仍有效的邀请注册成员只可配对、查看和操作自己的设备，每账号最多 8 台。默认 `CORE_NODE_ENABLED=0`；启用须在 public-bearer 模式配置已验证的 `CORE_NODE_OPERATOR_USERNAME`。该配置不是所有者专用 GPU 开关；成员可运行自己拥有的 GPU 上的固定应用，不获供应商、模型或管理权限。撤销成员同步撤销其全部节点凭据及未领取的已授权配对。
+Windows / Linux amd64 节点主动向 [既有 HTTPS 入口](https://43.142.18.248:18443/) 出站，使用平台证书信任；不开端口、不提权、不自启，不接受任意命令、工具、外部模型、下载执行、文件路径或 URL。配置的文件所有者及仍有效的自助／邀请注册成员只可配对、查看和操作自己的设备，每账号最多 8 台。默认 `CORE_NODE_ENABLED=0`；启用须在 public-bearer 模式配置已验证的 `CORE_NODE_OPERATOR_USERNAME`。该配置不是所有者专用 GPU 开关；成员可运行自己拥有的 GPU 上的固定应用，不获供应商、模型或管理权限。撤销成员同步撤销其全部节点凭据及未领取的已授权配对。
 
 ## 下载
 
-`GET /api/node/downloads`（可匿名）默认为空；正式 Windows v2 仅公布经独立批准的元数据，安装包最多 16 MiB，旧 ZIP 或 Linux 包不是此公网发布入口。登录后的指定 `cuda-unsigned-test` 账号只从 `GET /api/nodes/capabilities` 看到其版本（`profile:"cuda-unsigned-test"`、`unsigned:true`），匿名或其他账号不见该包。测试版独立 schema 3 在 v2 字段之外增加 `unsigned:true`、`terms_size_bytes`、`audience_sha256`（确切批准账号 UTF-8 的 SHA-256）；这些是受保护文件字段，账号摘要不回传浏览器。测试发布须独立锁定账号、包与条款的原始字节，且与正式 v2 配置互斥。
+`GET /api/node/downloads`（可匿名）默认为空；正式 Windows v2 仅公布经独立批准的元数据，安装包最多 16 MiB，旧 ZIP 或 Linux 包不是此公网发布入口。正常自助或邀请注册、未被停用的用户（及既有节点所有者）登录后，可从 `GET /api/nodes/capabilities` 看到测试版本，匿名不见。测试版独立 schema 4 在 v2 字段之外增加 `unsigned:true`、`terms_size_bytes` 和 `distribution_policy:"active-registered-opt-in-v1"`。浏览器收到未签名和策略标记。测试发布须独立锁定新多用户策略、包与最终条款字节；旧单账号批准和清单无效，配置与正式 v2 互斥。
 
-Windows 的唯一字节入口是登录后 `GET /api/node/downloads/windows`：先获取 `/terms`，再同源 POST `/consent` 绑定该账号、包、条款与清单，最后获取并校验完整 EXE，不允许静态旁路或 Range。测试名固定为 `aether-node-windows-amd64-cuda-unsigned-test.exe`，不签名、不更改系统防护；SHA-256 仅证明收到的字节一致，不证明发布者信任、许可或批准。
+Windows 的唯一字节入口是登录后 `GET /api/node/downloads/windows`：先获取 `/terms`，再同源 POST `/consent` 绑定该账号、包、条款与清单（测试版另须 `unsigned_risk_accepted:true`），最后获取并校验完整 EXE。保持有权状态时可重新下载，同意不会变成一次性票据，不允许静态旁路或 Range。测试名固定为 `aether-node-windows-amd64-cuda-unsigned-test.exe`，不签名、不更改系统防护；SHA-256 仅证明收到的字节一致，不证明发布者信任、许可或批准。
 
 ## 配对、状态与撤销
 
@@ -15,7 +15,7 @@ Windows 的唯一字节入口是登录后 `GET /api/node/downloads/windows`：�
 | 接口 | 行为 |
 |---|---|
 | 机器 `POST /api/node/device/start` | `{name,platform:"windows"\|"linux",arch:"amd64",version}`。201 `{device_secret,user_code,verification_uri,expires_at,interval_seconds:5}`。用户码为 `XXXXX-XXXXX`，5min 过期；CLI 仅向终端展示用户码与不含任何码的固定 `/?node=pair` 地址。 |
-| 浏览器 `GET /api/nodes/capabilities` | `{pairing_available,tasks_available,task_kinds,gpu_platforms,downloads}`，配对和任务对其他账号保持 false。 |
+| 浏览器 `GET /api/nodes/capabilities` | `{pairing_available,tasks_available,task_kinds,gpu_platforms,downloads}`，有效注册账号和配置的文件所有者在节点启用时可用；其他账号保持 false。 |
 | 浏览器 `POST /api/nodes/pair/inspect` | `{user_code}`，查看该设备名称、平台、版本与过期时间，无副作用；确认后才批准。 |
 | 浏览器 `POST /api/nodes/pair/approve` / `/cancel` | `{user_code}`，授权绑定当前已验证用户和租户。只返回状态，无秘密。取消不回收他人的节点。 |
 | 机器 `POST /api/node/device/poll` | `{device_secret}`。200 `{status:"pending"\|"approved"\|"expired"\|"denied",node_id?,node_token?,expires_at?}`；低于 5s 429。只有第一次被准许的领取返回节点 Bearer，丢回包不重领/不自动重配。 |

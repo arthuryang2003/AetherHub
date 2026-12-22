@@ -8,6 +8,8 @@
 
 个人 HopsAPI、最终 Windows GPU 下载、正式设备调度及真实 LiveTalking 音视频仍未在公网通过组合验收。模型链路的本地候选和启用门槛见 [模型出站中继](deploy/README.model-egress-relay-candidate.md)；内部 CUDA 包不是公开下载件。合成测试、旧内部 RTX 测试和浏览器模拟均不算最终实装。Windows 候选可用 [v2 离线校验](deploy/verify-windows-release-v2.py) 核对确切条款和安装器字节，用 [CUDA 输入预检](apps/node/qa/windows-prerelease/cuda_build_input_preflight.py) 检查官方依赖和许可证据的绑定；两者都不验证签名或授予分发权。
 
+[Windows CUDA 多用户未签名测试方案](apps/node/README.windows-cuda-unsigned-test.md) 在普通注册用户登录、逐账号确认条款和未签名风险后提供站内下载，无需逐账授权。此候选目前未开放；正式签名通道不变。系统或组织策略阻止时停止，不关闭安全防护。
+
 公网闭环仅在相关能力分别获批并实际开放后验收：登录原账号 → 在模型服务页亲自保存 HopsAPI Key、请求模型列表、选择模型并按约定发起一次真实推理 → 从站内下载并安装获批的 Windows CUDA 包，再由同一账号批准设备绑定，确认 RTX 3070 Ti 和在线状态 → LiveTalking 选择该模型与本机，生成台词并确认播报，验证网页端实时画面和声音，再中断、停止并启动新会话。检查另一账号不能选用此模型或节点、撤销设备后不能接单。Key 不进入设备、聊天或 Git；不使用云 GPU、平台 Key 或模拟回退。
 
 ## 正式算力架构（目标，尚未上线）

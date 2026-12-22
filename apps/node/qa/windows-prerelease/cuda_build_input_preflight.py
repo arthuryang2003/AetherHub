@@ -53,6 +53,8 @@ OFFICIAL = {
 INDEX = "evidence-index.json"
 DOWNLOADS = "official-downloads"
 EVIDENCE = "evidence"
+TESTER_DISTRIBUTION_POLICY = "active-registered-opt-in-v1"
+TESTER_DISTRIBUTION_EVIDENCE = "unsigned-active-registered-opt-in-distribution-approval.txt"
 REVIEW_RECORDS = {"source-provenance.txt", "product-distribution-rights.txt",
                   "sapi-voice-and-relay-rights.txt", "renderer-model-media-rights.txt"}
 
@@ -71,16 +73,17 @@ def expected_asset_records():
 
 
 def check_inputs(root, expected_index_sha256, expected_terms_sha256, expected_version, expected_terms_version,
-                 *, tester_terms_status=None):
-    profile = "cuda" if tester_terms_status is None else "cuda-unsigned-test"
+                 *, unsigned_test=False):
+    profile = "cuda-unsigned-test" if unsigned_test else "cuda"
+    schema = 2 if unsigned_test else 1
     if (not release.DIGEST.fullmatch(expected_index_sha256) or not release.DIGEST.fullmatch(expected_terms_sha256) or
             not release.VERSION.fullmatch(expected_version) or not release.TERMS_VERSION.fullmatch(expected_terms_version)):
         raise ValueError("independent evidence and terms digests and exact version expectations are required")
     root = _inventory(root, {release.TERMS, INDEX, DOWNLOADS, EVIDENCE})
     expected_assets = expected_asset_records()
     evidence_names = REVIEW_RECORDS | {row["license_evidence"] for row in expected_assets.values()}
-    if tester_terms_status is not None:
-        evidence_names |= {"unsigned-opt-in-test-distribution-approval.txt"}
+    if unsigned_test:
+        evidence_names |= {TESTER_DISTRIBUTION_EVIDENCE}
     evidence = _inventory(root / EVIDENCE, evidence_names)
     downloads = _inventory(root / DOWNLOADS, {row["filename"] for row in expected_assets.values()})
     raw = release.read_regular(root / INDEX, 32 * 1024)
@@ -88,18 +91,21 @@ def check_inputs(root, expected_index_sha256, expected_terms_sha256, expected_ve
         raise ValueError("evidence index digest mismatch")
     index = release.strict_json(raw)
     fields = {"schema", "profile", "version", "terms_version", "terms_sha256", "official_assets", "evidence_sha256"}
+    if unsigned_test:
+        fields.add("distribution_policy")
     if (type(index) is not dict or index.keys() != fields or type(index["schema"]) is not int or
-            index["schema"] != 1 or index["profile"] != profile or index["version"] != expected_version or
+            index["schema"] != schema or index["profile"] != profile or
+            (unsigned_test and index["distribution_policy"] != TESTER_DISTRIBUTION_POLICY) or index["version"] != expected_version or
             index["terms_version"] != expected_terms_version or index["terms_sha256"] != expected_terms_sha256):
         raise ValueError("evidence index does not bind the expected CUDA candidate and terms")
     assets = index["official_assets"]
     if assets != expected_assets or any(type(row["size_bytes"]) is not int for row in assets.values()):
         raise ValueError("official CUDA dependency names, URLs, sizes, digests, or evidence references changed")
     terms = release.read_regular(root / release.TERMS, 32 * 1024)
-    if tester_terms_status is None:
-        release.validate_terms(terms, expected_terms_version)
+    if unsigned_test:
+        validate_unsigned_test_terms(terms, expected_terms_version)
     else:
-        validate_unsigned_test_terms(terms, expected_terms_version, tester_terms_status)
+        release.validate_terms(terms, expected_terms_version)
     if release.sha(terms) != expected_terms_sha256:
         raise ValueError("final terms digest mismatch")
     pins = index["evidence_sha256"]
@@ -123,17 +129,18 @@ def check_inputs(root, expected_index_sha256, expected_terms_sha256, expected_ve
     _inventory(downloads, {row["filename"] for row in expected_assets.values()})
 
 
-def validate_unsigned_test_terms(raw, version, terms_status):
-    if (terms_status not in ("draft", "final") or not release.TERMS_VERSION.fullmatch(version) or
+def validate_unsigned_test_terms(raw, version):
+    if (not release.TERMS_VERSION.fullmatch(version) or
             not version.startswith("cuda-unsigned-test-") or len(version) == len("cuda-unsigned-test-")):
-        raise ValueError("explicit unsigned test terms provenance and version are required")
+        raise ValueError("explicit final unsigned test terms version is required")
     text = raw.decode("utf-8").replace("\r\n", "\n")
-    heading = f"AETHERHUB CUDA UNSIGNED OPT-IN TEST\nTerms provenance: TEST {terms_status.upper()}\n"
+    heading = ("AETHERHUB CUDA UNSIGNED OPT-IN TEST\nTerms provenance: TEST FINAL\n"
+               f"Distribution policy: {TESTER_DISTRIBUTION_POLICY}\n")
     if (not text.startswith(heading) or not text[len(heading):].strip() or "unsigned test" not in text.lower() or
             "未签名测试" not in text or "SmartScreen" not in text or any(
             phrase in text.lower() for phrase in ("not approved for publication", "not for distribution", "do not distribute",
                                                     "internal-only", "仅供内部", "未批准发布", "禁止分发", "不得发布"))):
-        raise ValueError("terms are not for the approved, opt-in unsigned test audience")
+        raise ValueError("terms are not final for the approved registered-user opt-in test policy")
 
 
 def main():

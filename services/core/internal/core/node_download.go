@@ -16,23 +16,23 @@ const nodeArtifactLimit = 16 * 1024 * 1024
 var nodeArtifactNames = map[string]string{"windows": "aether-node-windows-amd64.zip", "linux": "aether-node-linux-amd64.tar.gz"}
 
 type nodeDownloadView struct {
-	Platform       string `json:"platform"`
-	Arch           string `json:"arch"`
-	Version        string `json:"version"`
-	URL            string `json:"url"`
-	SHA256         string `json:"sha256"`
-	Size           int64  `json:"size_bytes"`
-	TermsVersion   string `json:"terms_version,omitempty"`
-	TermsSHA256    string `json:"terms_sha256,omitempty"`
-	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
-	Profile        string `json:"profile,omitempty"`
-	Unsigned       bool   `json:"unsigned,omitempty"`
+	Platform           string `json:"platform"`
+	Arch               string `json:"arch"`
+	Version            string `json:"version"`
+	URL                string `json:"url"`
+	SHA256             string `json:"sha256"`
+	Size               int64  `json:"size_bytes"`
+	TermsVersion       string `json:"terms_version,omitempty"`
+	TermsSHA256        string `json:"terms_sha256,omitempty"`
+	ManifestSHA256     string `json:"manifest_sha256,omitempty"`
+	Profile            string `json:"profile,omitempty"`
+	Unsigned           bool   `json:"unsigned,omitempty"`
+	DistributionPolicy string `json:"distribution_policy,omitempty"`
 }
 type nodeArtifact struct {
-	View        nodeDownloadView
-	content     []byte
-	terms       []byte
-	testAccount string
+	View    nodeDownloadView
+	content []byte
+	terms   []byte
 }
 
 func readNodeArtifact(root, name string, max int64) ([]byte, error) {
@@ -106,13 +106,13 @@ func (v nodeDownloadView) cuda() bool {
 }
 
 func (a *API) nodeDownloadViews() []nodeDownloadView {
-	return a.nodeDownloadViewsFor("", false)
+	return a.nodeDownloadViewsFor(false)
 }
 
-func (a *API) nodeDownloadViewsFor(user string, nodeAllowed bool) []nodeDownloadView {
+func (a *API) nodeDownloadViewsFor(nodeAllowed bool) []nodeDownloadView {
 	v := []nodeDownloadView{}
 	_, durable := a.Engine.Store.(*PGStore)
-	if x, ok := a.NodeDownloads["windows"]; a.PublicBearer && durable && ok && len(x.terms) != 0 && x.View.TermsVersion != "" && (!x.View.cuda() || !a.NodeGPUSuspended) && x.availableTo(user, nodeAllowed) {
+	if x, ok := a.NodeDownloads["windows"]; a.PublicBearer && durable && ok && len(x.terms) != 0 && x.View.TermsVersion != "" && (!x.View.cuda() || !a.NodeGPUSuspended) && (x.View.Profile != windowsTestProfile || nodeAllowed) {
 		v = append(v, x.View)
 	}
 	return v
