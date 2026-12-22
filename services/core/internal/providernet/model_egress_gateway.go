@@ -33,8 +33,8 @@ var errModelEgressGateway = errors.New("model egress gateway rejected or unavail
 // noData means a verified successful no-address result, never NXDOMAIN,
 // timeout, SERVFAIL, truncation, or a resolver's generic 'not found'. An error,
 // or an ambiguous empty answer, fails closed. Core and relay need independent
-// trusted resolution. No live resolver, discovery, or fallback is supplied.
-// Implementations must be safe to call concurrently and honor cancellation.
+// trusted resolution. Implementations must be safe to call concurrently and
+// honor cancellation. There is no automatic resolver discovery or fallback.
 type RelayLookup func(ctx context.Context, family, fqdn string) (addresses []netip.Addr, noData bool, err error)
 
 // RelayTrust defines one outer TLS peer, both by ordinary PKI and exact leaf
@@ -186,8 +186,8 @@ func (g *ModelEgressGatewayClient) Chat(ctx context.Context, cfg Endpoint, in Ch
 
 // NewModelEgressGatewayClient opts in to a pinned numeric relay IP:port with
 // operator-provided trust and policy, never model request configuration.
-// Vendor TLS and fixed HTTP path enforcement remain in Client.transport. This
-// constructor is deliberately not wired into Core or deployment defaults.
+// Vendor TLS and fixed HTTP path enforcement remain in Client.transport.
+// Construction alone does not enable any production flags or network policy.
 func NewModelEgressGatewayClient(policy *EgressPolicy, relayAddress, relayName string, trust RelayTrust, lookup RelayLookup) (*ModelEgressGatewayClient, error) {
 	addr, err := netip.ParseAddrPort(relayAddress)
 	if err != nil || addr.String() != relayAddress || addr.Addr().Is4In6() || addr.Addr().Zone() != "" || addr.Port() == 0 || addr.Addr().IsUnspecified() || addr.Addr().IsMulticast() {

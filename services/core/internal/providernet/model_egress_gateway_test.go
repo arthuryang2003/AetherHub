@@ -181,11 +181,9 @@ func TestModelEgressGatewayNestedHTTPAndVendorTrust(t *testing.T) {
 			var capture bytes.Buffer
 			policy := relayTestPolicy(t)
 			ip := netip.MustParseAddr(candidate.address)
-			dns := relayTestDNS(candidate.address, "")
-			if ip.Is6() {
-				dns = relayTestDNS("", candidate.address)
-			}
-			relay, err := newModelEgressGateway(policy, serverTrust, dns, func(ctx context.Context, network, address string) (net.Conn, error) {
+			coreDNS := relayDNSFixture(t, ip, nil, false)
+			relayDNS := relayDNSFixture(t, ip, nil, false)
+			relay, err := newModelEgressGateway(policy, serverTrust, relayDNS, func(ctx context.Context, network, address string) (net.Conn, error) {
 				dials.Add(1)
 				if network != "tcp" || address != net.JoinHostPort(candidate.address, "443") {
 					t.Error("upstream did not dial the pinned numeric address")
@@ -200,7 +198,7 @@ func TestModelEgressGatewayNestedHTTPAndVendorTrust(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client, err := NewModelEgressGatewayClient(policy, relayTestListen(t, relay).String(), relayFixtureName, clientTrust, dns)
+			client, err := NewModelEgressGatewayClient(policy, relayTestListen(t, relay).String(), relayFixtureName, clientTrust, coreDNS)
 			if err != nil {
 				t.Fatal(err)
 			}

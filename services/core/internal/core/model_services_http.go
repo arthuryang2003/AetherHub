@@ -80,7 +80,7 @@ func loadModelServicesConfig(accounts *accountSet, public bool) (*modelServicesC
 	}
 	cfg := &modelServicesConfig{cipher: cipher, platformOwner: owner, egress: egress}
 	if activeOutbound {
-		client, err := providernet.NewApproved(egress)
+		client, err := providernet.LoadCoreModelRelay(egress)
 		if err != nil {
 			return nil, err
 		}

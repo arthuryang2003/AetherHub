@@ -34,21 +34,15 @@ func TestModelEgressConfigRequiresCompleteApprovedPolicy(t *testing.T) {
 				t.Fatal("unreviewed egress policy allowed outbound config")
 			}
 			t.Setenv("CORE_MODEL_SERVICES_EGRESS_POLICY", providernet.ApprovedPresetPolicyVersion)
-			t.Setenv("CORE_MODEL_SERVICES_APPROVED_PRESETS", "hops,k1kn")
+			t.Setenv("CORE_MODEL_SERVICES_APPROVED_PRESETS", "hops")
+			t.Setenv("CORE_MODEL_RELAY_ADDR", "")
 			t.Setenv("CORE_MODEL_SERVICES_DENIED_CIDRS", "43.142.18.248/24")
 			if cfg, err := loadModelServicesConfig(f.api.PrivateAccounts, true); cfg != nil || err == nil {
 				t.Fatal("noncanonical egress CIDR allowed startup")
 			}
 			t.Setenv("CORE_MODEL_SERVICES_DENIED_CIDRS", "43.142.18.248/32")
-			cfg, err := loadModelServicesConfig(f.api.PrivateAccounts, true)
-			if err != nil || cfg == nil || cfg.egress == nil {
-				t.Fatalf("exact policy did not initialize: %v", err)
-			}
-			if (cfg.network != nil) != (flag == "CORE_MODEL_SERVICES_TRANSPORT_ENABLED") || (cfg.inference != nil) != (flag == "CORE_MODEL_SERVICES_INFERENCE_ENABLED") {
-				t.Fatal("metadata and inference were not independently gated")
-			}
-			if cfg.checkProviderOrigin(ModelServiceCredentialTarget{ProviderKind: "hops", BaseURL: "https://hopsapi.com/v1"}) != nil || cfg.checkProviderOrigin(ModelServiceCredentialTarget{ProviderKind: "openai", BaseURL: "https://api.openai.com/v1"}) == nil {
-				t.Fatal("preset subset did not apply to the reviewed exact origin")
+			if cfg, err := loadModelServicesConfig(f.api.PrivateAccounts, true); cfg != nil || err == nil {
+				t.Fatal("valid policy without relay unexpectedly enabled outbound access")
 			}
 		})
 	}
