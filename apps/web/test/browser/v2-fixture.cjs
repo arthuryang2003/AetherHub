@@ -21,7 +21,7 @@ const release = profile => ({platform: 'windows', arch: 'amd64', version: '2.0.3
   ...(profile === 'cuda-unsigned-test' ? {unsigned: true, distribution_policy: 'active-registered-opt-in-v1'} : {})});
 const copywriter = {
   id: 'copywriter', name: '商品文案', description: '为商品整理卖点和上架文案。', kind: 'copy', category: 'content',
-  version: '1', permissions: [], minimum_budget_points: 3, copy_fee_points: 3, price_cents_per_minute: 0,
+  version: '1', permissions: [], minimum_budget_points: 0, platform_fee_points: 0, copy_fee_points: 0, price_cents_per_minute: 0,
 };
 const live = {
   id: 'livetalking', name: 'AI 数字人', description: '使用自己的设备进行数字人播报。', kind: 'live',
@@ -51,9 +51,11 @@ function fixture() {
   let pairedActor;
   const id = prefix => `${prefix}_${(++sequence).toString(16).padStart(48, '0')}`;
   const stamp = () => new Date().toISOString();
+  const precision = account => ({unit: 'point_minor', scale: 100, balance_minor: account.balance * 100,
+    available_minor: account.balance * 100, held_minor: 0});
   const session = (account, expiry) => ({
     tenant_id: account.tenant, display_name: account.name, balance_points: account.balance,
-    available_points: account.balance, unit: 'points', demo: false, expires_at: expiry,
+    available_points: account.balance, precision: precision(account), unit: 'points', demo: false, expires_at: expiry,
   });
   const expires = days => new Date(Date.now() + days * DAY).toISOString();
   const withCookie = token => ({
@@ -117,7 +119,7 @@ function fixture() {
           accounts.set(challenge.email, {
             tenant: id('tenant'), name: challenge.email === accountA ? '夹具账号 A' : challenge.email === accountB ? '夹具账号 B' : '夹具账号 C', balance: 30,
             eligible: true,
-            instances: [], runs: new Map(), ledger: [{type: 'credit', amount_points: 30, at: stamp(), unit: 'points'}],
+            instances: [], runs: new Map(), ledger: [{run_id: id('grant'), type: 'credit', amount_points: 30, at: stamp(), unit: 'points'}],
           });
         }
         challenge.used = true;
@@ -169,9 +171,10 @@ function fixture() {
         assert.ok(key);
         assert.ok(!account.runs.has(key), 'No test flow should resubmit a key');
         assert.equal(data.mode, 'copy');
-        assert.equal(data.budget_points, 3);
+        assert.equal(data.budget_points, 0);
+        assert.deepEqual(data.permissions, []);
         const instance = account.instances.find(item => item.id === data.instance_id);
-        assert.ok(instance);
+        assert.ok(instance && [copywriter.id, csv.id, knowledge.id].includes(instance.app_id));
         const succeeded = flags.submission !== 'failed';
         const result = instance.app_id === csv.id ? {source: 'offline', text: `CSV 检查报告 · 数据行：${instance.config.script.trimEnd().split('\n').length - 1}`} :
           instance.app_id === knowledge.id ? {source: 'offline', text: `[原文第 ${instance.config.script.split('\n').findIndex(line => line.includes('保修')) + 1} 行] 保修需要提供订单编号。`} :
@@ -179,17 +182,18 @@ function fixture() {
         const at = stamp();
         const run = {
           id: id('run'), instance_id: instance.id, app_id: instance.app_id, version: '1', status: succeeded ? 'SUCCEEDED' : 'FAILED',
-          mode: 'copy', budget_points: 3, spent_points: succeeded ? 3 : 0, permissions: [], unit: 'points', created_at: at, updated_at: at,
+          mode: 'copy', budget_points: 0, spent_points: 0, permissions: [], unit: 'points', created_at: at, updated_at: at,
           config: instance.config, ...(succeeded ? {result} : {}),
         };
-        if (succeeded) {
-          account.balance -= 3;
-          account.ledger.unshift({type: 'charge', amount_points: 3, at, unit: 'points', run_id: run.id});
-        }
         account.runs.set(key, run);
         if (flags.submission === 'lost') return res.destroy();
         const {config, ...receipt} = run;
         return answer(201, receipt);
+      }
+      if (path === '/api/recent' && method === 'GET') {
+        const items = [...account.runs.values()].reverse().map(({id, app_id, status, created_at, updated_at}) =>
+          ({kind: 'run', id, app_id, title: catalog.find(app => app.id === app_id).name, status, created_at, updated_at}));
+        return answer(200, {items: items.slice(0, Number(url.searchParams.get('limit') || 20))});
       }
       if (path === '/api/runs' && method === 'GET') {
         assert.equal(url.searchParams.get('limit'), '20');
@@ -213,7 +217,11 @@ function fixture() {
         return run ? answer(200, run) : deny(404, 'not_found');
       }
       if (path === '/api/wallet') return answer(200, {
-        balance_points: account.balance, available_points: account.balance, held_points: 0, unit: 'points', items: account.ledger, can_issue_codes: !!account.owner,
+        balance_points: account.balance, available_points: account.balance, held_points: 0, unit: 'points', items: account.ledger,
+        precision: precision(account),
+        items_minor: account.ledger.map(({type, run_id, at, amount_points}) =>
+          ({type, run_id, at, amount_minor: amount_points * 100, unit: 'point_minor'})),
+        can_issue_codes: !!account.owner,
       });
       if (path === '/api/owner/invites') {
         if (!account.owner) return deny(403, 'wallet_owner_required');
@@ -267,6 +275,10 @@ function fixture() {
         return answer(200, {status: 'approved'});
       }
       if (path === '/api/app-sessions') return answer(200, {sessions: []});
+      if (path === '/api/chat/primary-device' && method === 'GET') {
+        return answer(200, {node_id: null, status: 'unbound'}, {'X-Chat-Primary-Device': 'required'});
+      }
+      if (path === '/api/platform/model-catalog' && method === 'GET') return answer(200, {items: [], available: false});
       if (path === '/api/model-services') return answer(200, {items: [], available: true, transport_available: false});
       problems.push(`Unexpected mock route: ${method} ${path}`);
       return deny(404, 'not_found');

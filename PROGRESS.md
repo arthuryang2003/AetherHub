@@ -2,9 +2,19 @@
 
 快照：2026-12-27。区分实现、验收、发布与用户验收；以下不是在线健康报告。旧候选数据保留在历史表中。
 
+## 2026-12-27｜v2.0.0-alpha.1 离线装配与测试驱动复核
+
+司礼监在 `f0422da34886fbe308df0fd5498235abd45c5520` 原任务分支上仅调整离线装配、测试和手册。Web、Core、Agents、节点业务源码与接口均为同一候选。本节更新下方首次导入时的依赖缺口，未联合验收、发布或用户验收。
+
+- **Windows amd64 环境** 按[离线装配](deploy/README.v2-local.md)核验并解出四个本地分发包。Go 1.24.11 的 38 个模块及清单匹配 `go.sum`，独立 Python 3.9.12 环境按 RECORD 装配 22 个分发包。启动器使用 Python 3.10.9。Node.js 22.22.1、npm 10.9.4 从独立离线缓存安装 107 个包，Next.js 16.5.3 构建通过。PostgreSQL 16.6 的安装与运行路径通过实际 ASCII 路径检查。Mailpit 1.27.8 和 Caddy 2.10.2 使用独立运行根。单独查看 Mailpit 版本时出现可用更新提示，不能排除该命令发出版本查询。未升级，启动器禁用版本检查，未进行主机级全流量审计。
+- **实际后端** 在根目录依次运行 `deploy/Start-AetherHubV2Local.ps1` 的 `-Action infra`、`-Action verify` 及 `-Action verify -ModelFixture`，均退出 0。验证 SCRAM、Mailpit 收件限制、Caddy HTTPS、邀请并发、关闭注册、验证码锁定重启、任务成功及失败账本不变。模型夹具通过合成 OpenAI/Gemini 三轮、24 KiB 中文长回复和追问、未知回执，以及合成设备的 2 MiB 回执和 15 秒轮询。未请求真实供应商。
+- **Web 定向验证** 在 `apps/web` 执行 `npm.cmd test` 43/43、`node --test test/browser/free-cpu.test.cjs` 2/2。Chrome 159 的 `node test/browser/v2-smoke.cjs --free-cpu` 夹具通过，含失败和丢失回执只读查回。修正 Web 监听 PID 声明顺序后，`node test/browser/v2-real.cjs` 在真实本地 Core、PG、Agents、Mailpit 和 Caddy 上通过。核对 120/121 字边界、160 行 CSV、原文第 4 行、历史与实际提交和回执，三项均零预算零支出，余额与可用额各 30 点，冻结为零，流水未变。未执行完整视觉与下载夹具。Agents 运行 `python -B -m pytest -p no:cacheprovider -q tests/test_service.py -k "recommend or template"`，7 通过，12 未选。
+- **路径 B** 在 `tests/e2e` 运行 `node --test path-b-lifecycle.selftest.mjs` 7/7，`node --test --test-name-pattern="launcher proof|Path B validateProof|parseNodeTaskLog" selftest.mjs` 3/3。以真实子进程模拟 CLI，验证配对落盘、换 PID、暂停命令、工作进程退出、断联、超时及意外退出。证明预检与启动器同用 `run-<instance>`、`core_build.exe` 和 `database.role`。原生节点仅以本地模型标签离线编译，未运行。检查结束时未发现本轮监听、活动实例证明或 PG PID 文件。
+- **后续边界** 未确认可用的独立 Windows 标准测试用户或 VM，未操作当前用户的节点凭据或聊天资料。须由首辅在同一冻结版本安排独立用户下的原生配对、同机重启恢复、暂停与自然离线、临时聊天及跨账号联验。换机未测。测试方法见 [E2E 手册](tests/e2e/README.md) 和 [Web 手册](apps/web/README.md)。
+
 ## 2026-12-27｜v2.0.0-alpha.1 本地离线候选集成
 
-- 司礼监从基线 `1a33f6fd4e217457c8927b8447afc9c705d91f33` 导入 源码提交 `c2dc396fa004d1f12c3f7e706d0072430603183a`。Web 77、节点 64、Core 72（含迁移 11–14 和模型夹具）、Agents 3、契约 9、E2E 14、文档 3、本地启动文件 9。原树 446 项中选入 88 修改和 163 新增，195 项留在原树。三份安全与发布正文保留基线。
+- 司礼监从基线 `1a33f6fd4e217457c8927b8447afc9c705d91f33` 导入源码提交 `c2dc396fa004d1f12c3f7e706d0072430603183a`。Web 77、节点 64、Core 72（含迁移 11–14 和模型夹具）、Agents 3、契约 9、E2E 14、文档 3、本地启动文件 9。原树 446 项中选入 88 修改和 163 新增，195 项留在原树。三份安全与发布正文保留基线。
 - 以相对路径升序计算原始 SHA256 清单，副本与来源同为 `8d18a8aba65c8c324b23f2b2102ff378e8e41e4a38cc31d1fd5910c3e18ff012`。原树变化清单和索引条目指纹在复制前后不变。逐项比对 Git 对象，38 个文本仅 CRLF 转 LF，其余 213 个含 PNG 字节一致。凭据模式、长字符串、路径和图片复核未发现需阻断的披露项。导入保留 `git diff --check` 的 4 处文件尾空行和 1 处 Markdown 行尾空格。
 - Windows amd64、PowerShell 5.1、Python 3.10.9、Node.js 22.22.1。两个入口支持 [AETHER_V2_PYTHON](deploy/README.v2-local.md)。PowerShell 解析、Python 内存编译 8 个文件、`node --check` 22 个文件、启动器 `--help` 通过。用 `-Action infra -ModelFixture` 触发互斥参数拒绝，未启动服务。Web 只检查解释器选择函数。两端显式 3.10.9 可用，拒绝 3.9、相对路径、附加参数和不存在的文件。默认 `py -3.10` 在沙箱内找不到运行时，沙箱外能到达参数校验。
 - 六个模块目录可临时写入并取得 ASCII 路径。Chrome 159 可见。Windows x64 适用的 107 个 npm 缓存包摘要符合锁文件，已有离线 Go 代理的 38 项 `.ziphash` 与 `go.sum` 相符，已有 Agents 环境可见 4 项直接依赖元数据。独立检出未安装依赖，仍缺独立 Go 工具链与代理配置、Web 依赖、Agents 环境、PostgreSQL、Mailpit、Caddy 和已确认的独立标准用户或 VM。PG 实际安装及运行路径待核。详见[离线启动前检查](deploy/README.v2-local.md)。

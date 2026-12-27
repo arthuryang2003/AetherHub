@@ -84,18 +84,28 @@ async function main() {
     CORE_URL: 'http://127.0.0.1:56931', AETHER_WEB_DIST_DIR: '.next-p3-review'};
   const profile = join(runtime, 'profile');
   const proofPath = join(profile, 'e2e-instance.json');
-  const runner = start(python.exe, [...python.args, '-B', join(__dirname, 'v2-real-profile.py'), runtime], join(evidence, `${randomUUID()}-profile.log`), env);
-  // The profile helper requires an empty runtime on entry. Next only starts after readiness.
   let web;
+  let runner;
   let browser;
   try {
+    // Declare the actual listener before the supervisor checks ownership and enables Web routes.
+    web = start(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-H', '127.0.0.1', '-p', '57081'],
+      join(evidence, randomUUID() + '-web.log'), {...env, TEMP: evidence, TMP: evidence});
+    await waitFor(() => {
+      assert.equal(web.exitCode, null, 'test Web exited before readiness');
+      return fetch('http://127.0.0.1:57081/', {signal: AbortSignal.timeout(1000)}).then(result => result.ok, () => false);
+    }, 'isolated Web');
+    runner = start(python.exe, [...python.args, '-B', join(__dirname, 'v2-real-profile.py'), runtime, String(web.pid)],
+      join(evidence, randomUUID() + '-profile.log'), env);
     const proof = await waitFor(() => {
       if (runner.exitCode !== null) throw new Error(`Isolated supervisor exited (${runner.exitCode}); see the profile log.`);
       return existsSync(proofPath) && JSON.parse(readFileSync(proofPath, 'utf8'));
     }, 'fresh isolation proof', 300000);
     assert.equal(proof.origin, origin);
     assert.equal(proof.mailpit, inbox);
-    assert.equal(proof.pids.launcher > 0, true);
+    assert.ok(proof.pids.launcher > 0);
+    if (!python.args.length) assert.equal(proof.pids.launcher, runner.pid);
+    assert.equal(proof.pids.web, web.pid);
     assert.ok(Date.parse(proof.expires_at) > Date.now());
     assert.ok(resolve(proof.ca_file).startsWith(profile + sep));
     assert.equal(proof.isolation.tcp_loopback_listeners_verified, true);
@@ -104,10 +114,7 @@ async function main() {
     assert.equal(proof.egress.smtp_recipient_domain, 'example.test');
     assert.equal(proof.egress.ses_configured, false);
     assert.equal(proof.egress.provider_credentials_passed, false);
-    web = start(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-H', '127.0.0.1', '-p', '57081'],
-      join(runtime, 'web.log'), env);
-    await waitFor(() => fetch('http://127.0.0.1:57081/', {signal: AbortSignal.timeout(1000)}).then(result => result.ok, () => false), 'isolated Web');
-    browser = await launch(runtime, [`--ignore-certificate-errors-spki-list=${await certificatePin(proof.ca_file)}`]);
+    browser = await launch(runtime, ['--proxy-server=http://127.0.0.1:1', '--disable-quic', `--ignore-certificate-errors-spki-list=${await certificatePin(proof.ca_file)}`]);
 
     const operator = await (await browser.context()).page();
     await operator.goto(origin);
@@ -150,21 +157,31 @@ async function main() {
     const cookie = (await context.cookies()).find(item => item.name === '__Host-aetherhub_session');
     assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'Lax');
     await member.goto(origin + '/dashboard/wallet');
-    await member.text('30 点');
+    await member.text('30.00 积分');
     await member.text('尚未连接设备');
     assert.equal(await member.evaluate('!!document.querySelector("#wallet-owner-heading")'), false);
     assert.equal(await member.evaluate(`fetch('/api/owner/invites', {method: 'POST', body: '{}', headers: {'Content-Type':'application/json'}}).then(response => response.status)`), 403);
     await workflowRegression(member, origin, evidence, 'real');
-    await member.until('document.querySelector(".av-top")?.innerText.includes("21 点")', 'three successful tasks charged nine points');
+    await member.until('document.querySelector(".av-top")?.innerText.includes("30.00 积分")', 'three free tasks preserve available points');
     await member.close();
     console.log('PASS real browser: local HTTPS, Core, PostgreSQL and Mailpit, owner invitation, correct OTP retained on invitation errors, 30 points, Cookie, private download empty state and member issuance denied');
-    console.log('PASS real workflows: 120 Unicode code points accepted, 121 blocked before write, long CSV and original line 4 processed by Agents, three 3-point charges and read-only history');
+    console.log('PASS real workflows: 120 Unicode code points accepted, 121 blocked before write, long CSV and original line 4 processed by Agents, zero holds and charges and read-only history');
   } finally {
-    if (browser) await browser.close();
-    if (web && web.exitCode === null) { const stopped = once(web, 'exit'); web.kill(); await stopped; }
-    const profileRun = join(profile, 'local-dev');
-    if (runner.exitCode === null && existsSync(profileRun)) writeFileSync(join(profileRun, 'stop-requested'), '');
-    if (runner.exitCode === null) await once(runner, 'exit');
+    try {
+      if (browser) await browser.close();
+    } finally {
+      try {
+        if (runner) {
+          const profileRun = join(profile, 'local-dev');
+          if (runner.exitCode === null && existsSync(profileRun)) writeFileSync(join(profileRun, 'stop-requested'), '', {flag: 'wx'});
+          await waitFor(() => runner.exitCode !== null || runner.signalCode !== null, 'supervisor shutdown', 45000);
+          assert.equal(runner.exitCode, 0, 'isolated supervisor failed');
+          assert.ok(!existsSync(proofPath), 'supervisor retained a stale proof');
+        }
+      } finally {
+        if (web && web.exitCode === null) { const stopped = once(web, 'exit'); web.kill(); await stopped; }
+      }
+    }
   }
 }
 

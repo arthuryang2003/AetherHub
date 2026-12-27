@@ -13,7 +13,7 @@ const service = {
   models: ['gpt-fixture', 'gemini-fixture', 'claude-fixture', 'general-fixture'].map((model, index) =>
     ({id: 'mm_' + String(index + 1).repeat(48), model, name: model, enabled: true})),
 };
-const sampleRun = {id: 'run_p4_fixture', app_id: 'copywriter', status: 'SUCCEEDED', budget_points: 3, spent_points: 3,
+const sampleRun = {id: 'run_p4_fixture', app_id: 'copywriter', status: 'SUCCEEDED', budget_points: 0, spent_points: 0, unit: 'points', mode: 'copy',
   created_at: at, updated_at: at, config: {product: '合成任务的原始输入', script: '', name: ''}};
 const recent = [
   {kind: 'device_session', id: sessionID, title: '合成数字人摘要', app_id: 'livetalking',

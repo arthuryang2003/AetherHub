@@ -22,9 +22,37 @@ $env:AETHER_V2_PYTHON = 'C:\Tools\Python310\python.exe'
 | PostgreSQL 16、Mailpit、Caddy | 在 `deploy/.aether/` 下提供完整的 `postgres/`（含 `bin/postgres.exe`、`initdb.exe`、`pg_ctl.exe`、`libpq.dll` 及配套文件）、`mailpit/mailpit.exe`、`caddy/caddy.exe`。PG 安装和运行目录须能由 Windows 返回全 ASCII 路径。 |
 | Go | 默认使用 `services/core/.aether/toolchain/golang.org/toolchain@v0.0.1-go1.24.11.windows-amd64/bin/go.exe` 及 `services/core/.aether/mod/cache/download`。PowerShell 可用 `-Go`、`-ModuleProxy` 指向独立工具链和只读离线代理目录。 |
 | Agents | 普通环境使用 `services/agents/.venv/Scripts/python.exe` 和 [锁定的运行依赖](../services/agents/requirements.txt)，PowerShell 可用 `-AgentsPython` 指定解释器。`infra` 不需要 Go 或 Agents，模型夹具不启动 Agents。 |
-| Web | Node.js 22。在全新 `apps/web` 中以完整离线缓存执行 `npm.cmd ci --offline --no-audit --no-fund`，使用仓库锁文件。需本地 Chrome 或 Edge，Web 检查可设置 `CHROME_PATH`，联合验收脚本可设置 `AETHER_E2E_CHROME`。 |
+| Web | Node.js 22。在全新 `apps/web` 中以完整离线缓存执行 `npm.cmd ci --offline --ignore-scripts --no-audit --no-fund`，使用仓库锁文件。需本地 Chrome 或 Edge，Web 检查可设置 `CHROME_PATH`，联合验收脚本可设置 `AETHER_E2E_CHROME`。 |
 
-`v2-real.cjs` 使用上述默认工具目录，不继承 PowerShell 启动器的命令行选项。它仍含旧扣点断言，当前免费 CPU 业务的联合验收见 [E2E 说明](../tests/e2e/README.md)。真实外调、发布镜像及运维审批材料均不在离线候选内。
+`v2-real.cjs` 使用上述默认工具目录，不继承 PowerShell 启动器的命令行选项。免费 CPU 定向测试见 [Web 测试](../apps/web/README.md)，联合验收见 [E2E 说明](../tests/e2e/README.md)。真实外调、发布镜像及运维审批材料均不在离线候选内。
+
+### 在干净检出中装配已核准的依赖
+
+从仓库根目录运行 [装配脚本](prepare-v2-offline.py)。`$source` 指向另一个获准只读的本地分发源，布局须与下方相同。`$npmSource` 是包含 `_cacache` 的实际目录，使用解析后的本地路径。`$python39` 为兼容本批 Agents 二进制的 Windows x64 Python 3.9.12，启动器仍用 Python 3.10.x。Web 使用已安装的 Node.js 22 和 npm 10。只在没有现有 `node_modules`、`.venv` 或运行数据的新检出执行。
+
+```powershell
+$tool = 'deploy/prepare-v2-offline.py'
+$env:TEMP = (New-Item -ItemType Directory -Force deploy/.aether/tmp).FullName
+$env:TMP = $env:TEMP
+foreach ($part in 'infra', 'go') {
+    & $env:AETHER_V2_PYTHON -I -B -S $tool $part $source
+    if ($LASTEXITCODE) { throw "Failed to prepare $part" }
+}
+& $env:AETHER_V2_PYTHON -I -B -S $tool agents $source --python39 $python39
+if ($LASTEXITCODE) { throw 'Failed to prepare Agents' }
+& $env:AETHER_V2_PYTHON -I -B -S $tool npm $npmSource
+if ($LASTEXITCODE) { throw 'Failed to seed npm cache' }
+$env:npm_config_cache = (Resolve-Path deploy/.aether/npm).Path
+$env:npm_config_offline = 'true'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd --prefix apps/web ci --offline --ignore-scripts --no-audit --no-fund
+if ($LASTEXITCODE) { throw 'Offline Web installation failed' }
+```
+
+- `infra` 从源 `deploy/.aether` 选取 `postgres/postgres-windows-x86_64.txz`、`caddy/caddy.zip`、`mailpit/mailpit.zip`。只解出 PostgreSQL 的程序、库和共享资源及另外两个可执行文件。用 `-Action infra` 验证实际 PG 安装与新运行目录的 ASCII 路径。避免单独运行 Mailpit 的版本查询，它可能检查在线更新。启动器传入 `--disable-version-check`。
+- `go` 读取源 `services/core/.aether/toolchain/go.zip` 和 `mod/cache/download` 中 `go.mod` 指定的模块。重算模块压缩包内容和清单的 h1 摘要，比对 `go.sum`。四个程序分发包的 SHA256 固定到本批本地输入，不能替代上游签名验证。
+- `agents` 新建无 pip 的虚拟环境，只读取源 `services/agents/.venv/Lib/site-packages` 中 22 个指定分发包的 RECORD 和带摘要的包文件。校验 RECORD 集合、直接依赖版本和文件摘要，排除脚本入口与字节码。HTTPX 使用 certifi 随包的公开根列表，不导入源环境的运行证书、私钥或系统信任设置。
+- `npm` 仅按锁文件中 Windows x64 适用项的 SHA512 提取内容到新缓存。工具目录和测试产物不入库。若输入版本不同或目标已有冲突文件，先复核来源，不覆盖现有环境。
 
 ## 环境选择
 

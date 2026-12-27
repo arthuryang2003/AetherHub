@@ -34,7 +34,7 @@ def main():
     supervisor.ORIGIN = f'https://{supervisor.HTTPS[0]}:{supervisor.HTTPS[1]}'
     for name in ('PG', 'SMTP', 'INBOX', 'API', 'WEB', 'ASSIST', 'STUDIO'):
         setattr(supervisor, name, ports[getattr(supervisor, name)])
-    sys.argv = [__file__, 'up']
+    sys.argv = [__file__, 'up', '--web-pid', sys.argv[2], '--lifetime-seconds', '600']
     return supervisor.main()
 
 

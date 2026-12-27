@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstat, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { createInterface } from 'node:readline';
+import { lstat, mkdir, mkdtemp, readFile, realpath } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { authStart, authVerify, issueInvite, operatorLogin } from './api.mjs';
 import { launch } from './chromium.mjs';
 import { approvedMarker, check, cookieName, eventually, expect, mailbox, mailCode, primaryHeader,
@@ -153,6 +154,7 @@ async function pairedDevice(context, env, account, handoff, name) {
     const offset = page.events.length;
     await clickText(page, '明确授权此节点');
     await response(page, offset, '/api/nodes/pair/approve', 200, 'browser pairing approval receipt');
+    await handoff('paired', name);
     return await eventually(async () => {
       const nodes = asNodes(expect(await account.call('GET', '/api/nodes'), 200, 'device enrollment list'));
       const matches = nodes.filter(node => node.name === name);
@@ -175,12 +177,15 @@ async function deviceReady(account, id, ready) {
   }, ready ? 'client separately enabled storage and reported it online' : 'client online with storage unapproved', 120000);
 }
 
-async function primaryStatus(account, expectedId, status) {
+export async function primaryStatus(account, expectedId, status) {
   await eventually(async () => {
     const result = await account.call('GET', '/api/chat/primary-device');
     const primary = expect(result, 200, 'main computer binding status');
     check(result.headers[primaryHeader.toLowerCase()] === 'required', 'gateway omitted the guarded chat protocol');
-    return primary.node_id === expectedId && primary.status === status;
+    check(primary.node_id === expectedId, 'primary device identity changed');
+    if (status === 'offline') check(['available', 'offline'].includes(primary.status), 'disconnect must not pause the node');
+    if (status === 'paused') check(primary.status === 'paused', 'pause must be confirmed by Core');
+    return primary.status === status;
   }, 'main computer binding reports ' + status, 120000);
 }
 
@@ -302,7 +307,12 @@ async function savedTurn(page, prompt, prior, creating = false) {
   const offset = await dispatch(page, prompt);
   await response(page, offset, inferencePath, 200, 'synthetic model completed');
   const id = await savedReceipt(page, offset, creating);
-  const turns = [...prior, prompt, fixtureReply(prior.length / 2 + 1)];
+  let reply = fixtureReply(prior.length / 2 + 1);
+  if (prompt === '/fixture-long-zh') {
+    const remaining = 24 * 1024 - Buffer.byteLength(reply + '\n');
+    reply += '\n' + '界'.repeat(Math.floor(remaining / 3)) + 'x'.repeat(remaining % 3);
+  }
+  const turns = [...prior, prompt, reply];
   await expectTranscript(page, turns);
   check(requestCount(page, inferencePath, 'POST', offset) === 1, 'one inference submission per saved turn');
   return { id, turns };
@@ -397,13 +407,19 @@ export async function runBrowserPath(env, browser, { handoff, scenario = 'full',
     const a = await one.page();
     let b = await two.page();
     const operator = await operatorLogin(env);
-    const { code: invite } = await issueInvite(operator);
-    expect(await operator.call('DELETE', '/api/session'), 204, 'operator session revoked after issuing invite');
-    const first = await login(env, a, invite);
-    await configureModel(a);
-    console.log('PASS Web invited registration and synthetic Hops configuration');
-
-    const main = await pairedDevice(one, env, first, handoff, firstDevice);
+    let first, main;
+    try {
+      const { code: invite } = await issueInvite(operator);
+      first = await login(env, a, invite);
+      await configureModel(a);
+      console.log('PASS Web invited registration and synthetic Hops configuration');
+      main = await pairedDevice(one, env, first, handoff, firstDevice);
+      const foreignNodes = asNodes(expect(await operator.call('GET', '/api/nodes'), 200, 'foreign device list'));
+      check(!foreignNodes.some(node => node.id === main), 'device visible to another account');
+      expect(await operator.call('GET', '/api/nodes/' + main + '/tasks'), 404, 'foreign node tasks denied');
+    } finally {
+      expect(await operator.call('DELETE', '/api/session'), 204, 'operator session revoked');
+    }
     await handoff('without-consent', firstDevice);
     await env.audit();
     await deviceReady(first, main, false);
@@ -425,14 +441,14 @@ export async function runBrowserPath(env, browser, { handoff, scenario = 'full',
     await chooseModel(a);
     const title = 'QA-A-' + token().slice(0, 12);
     const round1 = await savedTurn(a, title, [], true);
-    const round2 = await savedTurn(a, 'QA-B-' + token().slice(0, 12), round1.turns);
+    const round2 = await savedTurn(a, '/fixture-long-zh', round1.turns);
     check(round1.id === round2.id, 'second saved turn created or changed the conversation');
     const second = await login(env, b);
     check(second.tenant === first.tenant, 'second context did not restore the same account');
     await assistant(b, 'gpt', 'GPT');
     await openHistory(b, title, round2.turns);
     await chooseModel(b);
-    const round3 = await savedTurn(b, 'QA-C-' + token().slice(0, 12), round2.turns);
+    const round3 = await savedTurn(b, '/fixture-follow-up-long-zh', round2.turns);
     check(round3.id === round2.id, 'cross-browser continuation changed the saved conversation');
     await b.goto('/dashboard/account');
     const logout = b.events.length;
@@ -450,9 +466,8 @@ export async function runBrowserPath(env, browser, { handoff, scenario = 'full',
     // Native node process restart recovery proof
     const restartInfo = await handoff('restart', firstDevice);
     await env.audit();
-    if (restartInfo?.oldPid && restartInfo?.newPid) {
-      check(restartInfo.oldPid !== restartInfo.newPid, 'native restart must spawn a fresh process PID');
-    }
+    check(restartInfo?.oldPid > 0 && restartInfo.newPid > 0 && restartInfo.oldPid !== restartInfo.newPid,
+      'native restart must spawn a fresh process PID');
     await primaryStatus(restored, main, 'available');
     await refreshPrimary(b, '聊天存储可用');
     await refreshHistoryDrawer(b);
@@ -467,6 +482,7 @@ export async function runBrowserPath(env, browser, { handoff, scenario = 'full',
       const unknown = await unknownOutcome(a, round3.turns);
       console.log('PASS unknown inference outcome was queried read-only using its original operation');
 
+      await primaryStatus(first, main, 'available');
       await handoff('pause', firstDevice);
       await env.audit();
       await primaryStatus(first, main, 'paused');
@@ -478,6 +494,7 @@ export async function runBrowserPath(env, browser, { handoff, scenario = 'full',
       await refreshPrimary(a, '聊天存储可用');
       await openHistory(a, title, round3.turns);
 
+      await primaryStatus(first, main, 'available');
       await handoff('disconnect', firstDevice);
       await env.audit();
       await primaryStatus(first, main, 'offline');
@@ -561,8 +578,10 @@ export function parseNodeTaskLog(lines, expectedTaskId) {
   let claimed = false;
   let receipt = false;
   for (const line of lines) {
-    if (line.includes('CPU task claimed') && line.includes(expectedTaskId)) claimed = true;
-    if (line.includes('CPU task receipt') && line.includes(expectedTaskId)) receipt = true;
+    const match = /CPU task (claimed|receipt)(?:: | id=)([\w-]+)(?: (?:status=)?(\w+))?(?:\s|$)/.exec(line);
+    if (!match || match[2] !== expectedTaskId) continue;
+    if (match[1] === 'claimed') claimed = true;
+    if (match[1] === 'receipt' && match[3] === 'SUCCEEDED') receipt = true;
   }
   return { claimed, receipt };
 }
@@ -580,127 +599,169 @@ async function verifyNodeExecutable(exePath) {
 }
 
 export async function createNativeNodeHandoff({ nodeExe, secondNodeExe }) {
-  const primaryBin = await verifyNodeExecutable(nodeExe);
-  const secondaryBin = secondNodeExe ? await verifyNodeExecutable(secondNodeExe) : null;
-  console.log('INFO native node exe SHA-256: ' + primaryBin.sha256);
-  const running = new Map(); // deviceName -> { child, pid, logs: string[] }
-
-  function binFor(name) {
-    if (name === secondDevice) {
-      check(secondaryBin, 'second device requires --second-node-exe with an isolated Windows profile');
-      return secondaryBin.path;
-    }
-    return primaryBin.path;
+  const primary = await verifyNodeExecutable(nodeExe);
+  const secondary = secondNodeExe ? await verifyNodeExecutable(secondNodeExe) : null;
+  console.log('INFO native node exe SHA-256: ' + primary.sha256);
+  // Only CLI credentials/locks are redirected. DPAPI and chat still require a dedicated test user.
+  const base = fileURLToPath(new URL('./.local/', import.meta.url));
+  await mkdir(base, { recursive: true });
+  check(resolve(await realpath(base)).toLowerCase() === resolve(base).toLowerCase(), 'redirected native test directory');
+  const profiles = new Map();
+  for (const [name, bin] of [[firstDevice, primary], [secondDevice, secondary]]) {
+    if (bin) profiles.set(name, { bin, dir: await mkdtemp(resolve(base, 'native-')) });
   }
-
-  async function stopChild(name) {
-    const entry = running.get(name);
-    if (!entry) return null;
-    running.delete(name);
-    const oldPid = entry.pid;
-    if (entry.child.exitCode === null) {
-      entry.child.kill();
-      await Promise.race([
-        new Promise(r => entry.child.once('exit', r)),
-        sleep(8000),
-      ]);
-    }
-    return oldPid;
-  }
-
-  function startRunner(name, args) {
-    const child = spawn(binFor(name), args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
+  const driver = nativeLifecycle(async (name, args) => {
+    const profile = profiles.get(name);
+    check(profile, 'native test profile is missing');
+    const { bin, dir } = profile;
+    check((await verifyNodeExecutable(bin.path)).sha256 === bin.sha256, 'native node changed during test');
+    return spawn(bin.path, args, {
+      env: { ...process.env, LOCALAPPDATA: dir },
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
-    const logs = [];
-    const collect = chunk => {
-      for (const line of chunk.toString('utf8').split(/\r?\n/)) {
-        if (line.includes('CPU task claimed') || line.includes('CPU task receipt')) {
-          logs.push(line.trim());
-        }
+  });
+  return { ...driver, primarySha256: primary.sha256 };
+}
+
+// The only injected boundary in self-tests is creation of a test-owned process.
+export function nativeLifecycle(start, timeout = 35000, stopTimeout = 8000) {
+  const workers = new Map();
+  const owned = new Set();
+  const previous = new Map();
+
+  async function launch(name, args) {
+    const child = await start(name, args);
+    const entry = { child, pid: child.pid, kind: args[0], logs: [], closed: false, failed: false };
+    owned.add(entry);
+    entry.done = new Promise(resolve => {
+      child.on('error', () => { entry.failed = true; });
+      child.once('close', (code, signal) => {
+        entry.closed = true;
+        entry.code = code;
+        entry.signal = signal;
+        owned.delete(entry);
+        resolve();
+      });
+    });
+    child.stderr.resume(); // Never retain diagnostics, credentials or arbitrary CLI output.
+    const lines = createInterface({ input: child.stdout });
+    lines.on('line', line => {
+      if (entry.kind === 'pair') {
+        const code = /^This device code expires soon\. Do not share it: ([A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5})$/.exec(line);
+        if (code) entry.pairCode = code[1];
+        if (line.startsWith('Paired. Run ')) entry.saved = true;
+      } else if (entry.kind === 'pause') {
+        if (line === 'Paused.') entry.confirmed = true;
+      } else {
+        if (line === 'Paused by account; local worker stopped.') entry.paused = true;
+        if (line === (args.includes('--chat-history') ? 'Running: fixed CPU tasks with chat storage enabled.' :
+          'Running: fixed CPU tasks only. No GPU or telemetry transmission.')) entry.ready = true;
+        if (/^CPU task (claimed|receipt): [a-z0-9_]+( [A-Z]+)?$/.test(line)) entry.logs.push(line);
       }
-    };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    const entry = { child, pid: child.pid, logs };
-    running.set(name, entry);
+    });
+    check(Number.isSafeInteger(entry.pid) && entry.pid > 0, 'native process failed to start');
     return entry;
   }
 
+  function alive(entry) {
+    check(entry && !entry.failed && !entry.closed && entry.child.exitCode === null && entry.child.signalCode === null,
+      'native process exited unexpectedly');
+  }
+
+  async function waitClosed(entry, limit, label) {
+    let timer;
+    try {
+      await Promise.race([entry.done, new Promise(resolve => { timer = setTimeout(resolve, limit); })]);
+      check(entry.closed && !entry.failed, label + ' failed or timed out');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function stop(entry, cleanup = false) {
+    if (!cleanup) alive(entry);
+    check(entry.child.kill('SIGKILL'), 'could not terminate owned test process');
+    await waitClosed(entry, stopTimeout, 'native termination');
+    check(entry.signal === 'SIGKILL' || (process.platform === 'win32' && entry.code === 1),
+      'unexpected native termination status');
+  }
+
   async function handoff(action, name, payload = {}) {
+    const current = workers.get(name);
     if (action === 'pair') {
-      await stopChild(name);
-      const child = spawn(binFor(name), ['pair', '--name', name], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-      let buffer = '';
-      const code = await new Promise((accept, reject) => {
-        const timer = setTimeout(() => reject(new Error('native node pair timed out waiting for user code')), 25000);
-        const scan = chunk => {
-          buffer += chunk.toString('utf8');
-          const match = /\b([A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5})\b/.exec(buffer);
-          if (match) {
-            clearTimeout(timer);
-            accept(match[1]);
-          }
-        };
-        child.stdout.on('data', scan);
-        child.stderr.on('data', scan);
-        child.once('exit', status => {
-          clearTimeout(timer);
-          reject(new Error('native node pair exited early with code ' + status));
-        });
-      });
-      running.set(name, { child, pid: child.pid, logs: [] });
+      check(!current && !previous.has(name), 'duplicate native pairing');
+      const pair = await launch(name, ['pair', '--name', name]);
+      workers.set(name, pair);
+      const code = await eventually(() => {
+        alive(pair);
+        return pair.pairCode;
+      }, 'native pairing code', timeout);
+      delete pair.pairCode;
       return code;
     }
-    if (action === 'without-consent') {
-      await stopChild(name);
-      const entry = startRunner(name, ['run', '--cpu-only']);
-      console.log('INFO native node started (--cpu-only) PID ' + entry.pid);
-      return { pid: entry.pid };
-    }
-    if (action === 'enable') {
-      await stopChild(name);
-      const entry = startRunner(name, ['run', '--cpu-only', '--chat-history']);
-      console.log('INFO native node started (--cpu-only --chat-history) PID ' + entry.pid);
-      return { pid: entry.pid };
-    }
-    if (action === 'pause' || action === 'disconnect') {
-      const oldPid = await stopChild(name);
-      console.log('INFO native node stopped (' + action + ') PID ' + oldPid);
-      return { oldPid };
-    }
-    if (action === 'restart') {
-      const oldPid = await stopChild(name);
-      await sleep(1000);
-      const entry = startRunner(name, ['run', '--cpu-only', '--chat-history']);
-      console.log('INFO native node restarted: old PID ' + oldPid + ' -> new PID ' + entry.pid);
-      return { oldPid, newPid: entry.pid };
+    if (action === 'paired') {
+      check(current?.kind === 'pair', 'no native pairing in progress');
+      await waitClosed(current, timeout, 'native credential persistence');
+      check(current.code === 0 && current.saved, 'native pairing did not persist credentials');
+      workers.delete(name);
+      previous.set(name, current.pid);
+      return;
     }
     if (action === 'verify-task') {
-      const entry = running.get(name);
-      check(entry, 'native node must be running to verify CPU task logs');
-      const taskId = payload.taskId;
-      check(typeof taskId === 'string' && taskId.length > 0, 'verify-task requires taskId');
+      check(current?.kind === 'run' && payload.taskId, 'native task verification requires an active runner and task');
       await eventually(() => {
-        const parsed = parseNodeTaskLog(entry.logs, taskId);
+        alive(current);
+        const parsed = parseNodeTaskLog(current.logs, payload.taskId);
         return parsed.claimed && parsed.receipt;
-      }, 'native node logs confirm CPU task claimed and receipt for ' + taskId, 15000);
-      return { verified: true, taskId };
+      }, 'native task claim and receipt', 15000);
+      return { verified: true, taskId: payload.taskId };
     }
-    throw new Error('unsupported native node handoff action: ' + action);
+    if (action === 'pause' || action === 'disconnect' || action === 'restart') {
+      check(current?.kind === 'run' && current.ready, 'native transition requires a ready worker');
+      alive(current);
+      if (action === 'pause') {
+        const command = await launch(name, ['pause']);
+        await waitClosed(command, timeout, 'native pause command');
+        check(command.code === 0 && command.confirmed, 'native pause was not acknowledged');
+        await waitClosed(current, timeout, 'paused worker exit');
+        check(current.code === 0 && current.paused, 'worker did not confirm the server pause');
+      } else {
+        await stop(current);
+      }
+      workers.delete(name);
+      previous.set(name, current.pid);
+      if (action !== 'restart') return { oldPid: current.pid };
+    } else {
+      check(action === 'enable' || action === 'without-consent', 'unsupported native transition');
+      check(previous.has(name) && (!current || current.kind === 'run'), 'native pairing incomplete');
+      if (current) {
+        await stop(current);
+        previous.set(name, current.pid);
+      }
+    }
+    const oldPid = previous.get(name);
+    const args = ['run', '--cpu-only'];
+    if (action !== 'without-consent') args.push('--chat-history');
+    const entry = await launch(name, args);
+    workers.set(name, entry);
+    check(entry.pid !== oldPid, 'native process PID was reused');
+    await eventually(() => {
+      alive(entry);
+      return entry.ready;
+    }, 'native worker initial heartbeat', timeout);
+    console.log('INFO native ' + action + ' PID ' + oldPid + ' -> ' + entry.pid);
+    return { oldPid, newPid: entry.pid, pid: entry.pid };
   }
 
   async function dispose() {
-    for (const name of [...running.keys()]) {
-      await stopChild(name);
-    }
+    const unexpected = [...workers.values()].some(entry => entry.failed || entry.closed || entry.child.exitCode !== null || entry.child.signalCode !== null);
+    const results = await Promise.allSettled([...owned].map(entry =>
+      entry.child.exitCode !== null || entry.child.signalCode !== null || entry.child.killed ?
+        waitClosed(entry, stopTimeout, 'native cleanup') : stop(entry, true)));
+    check(results.every(result => result.status === 'fulfilled') && owned.size === 0, 'native cleanup incomplete');
+    check(!unexpected, 'native process exited unexpectedly');
   }
-
-  return { handoff, dispose, primarySha256: primaryBin.sha256 };
+  return { handoff, dispose };
 }
 
 function parseCliArgs(args) {
@@ -735,11 +796,11 @@ async function main() {
       scenario: opts.scenario,
       includeReplacement: Boolean(opts.secondNodeExe),
     });
-    console.log('PASS Path B browser + native Windows node verification completed');
   } finally {
-    await driver.dispose();
-    if (browser) await browser.close();
+    try { await driver.dispose(); } finally { if (browser) await browser.close(); }
   }
+  console.log('PASS Path B ' + opts.scenario + (opts.secondNodeExe && opts.scenario === 'full' ?
+    ' including device replacement' : ' (device replacement not tested)'));
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

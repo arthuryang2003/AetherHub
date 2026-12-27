@@ -15,7 +15,7 @@ async function launch(profileRoot=tmpdir(),extraArgs=[]){
  async function page(browserContextId){
   const {targetId}=await send('Target.createTarget',{url:'about:blank',browserContextId});const {sessionId}=await send('Target.attachToTarget',{targetId,flatten:true});
   const s=(m,p)=>send(m,p,sessionId),problems=[],requests=[];
-  subs.add(m=>{if(m.sessionId!==sessionId)return;if(m.method==='Runtime.exceptionThrown')problems.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Runtime.consoleAPICalled'&&m.params.type==='error')problems.push(m.params.args.map(a=>a.value||a.description).join(' '));if(m.method==='Network.requestWillBeSent')requests.push({method:m.params.request.method,url:m.params.request.url,headers:m.params.request.headers});});
+  subs.add(m=>{if(m.sessionId!==sessionId)return;if(m.method==='Runtime.exceptionThrown')problems.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Runtime.consoleAPICalled'&&m.params.type==='error')problems.push(m.params.args.map(a=>a.value||a.description).join(' '));if(m.method==='Network.requestWillBeSent')requests.push({requestId:m.params.requestId,method:m.params.request.method,url:m.params.request.url,headers:m.params.request.headers});});
   await Promise.all([s('Page.enable'),s('Runtime.enable'),s('Network.enable')]);
   const evaluate=async code=>{const r=await s('Runtime.evaluate',{expression:code,awaitPromise:true,returnByValue:true,userGesture:true});if(r.exceptionDetails)throw new Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result.value;};
   const p={problems,requests,evaluate,cdp:s,

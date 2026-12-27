@@ -22,6 +22,7 @@ node test/browser/p4-smoke.cjs
 
 ```powershell
 $env:NEXT_PUBLIC_AUTH_MODE = 'email-cookie'
+$env:NEXT_PUBLIC_PUBLIC_BEARER = '0'
 $env:NEXT_PUBLIC_DISABLE_STUDIO = '1'
 $env:NEXT_TELEMETRY_DISABLED = '1'
 $env:AETHER_WEB_DIST_DIR = '.next-p3-review'
@@ -29,12 +30,17 @@ $env:CORE_URL = 'http://127.0.0.1:56931'
 npm.cmd test
 npm.cmd run build
 npm.cmd run typecheck
+node --test test/browser/free-cpu.test.cjs
+node test/browser/v2-smoke.cjs --free-cpu
+# 另行执行包含视觉、登录及下载流程的完整夹具
 node test/browser/v2-smoke.cjs
 ```
 
 脚本在 `127.0.0.1:56931` 启动 Core 接口夹具，在 `127.0.0.1:56932` 启动独立 Web 构建。四视口、条款、下载、离线任务和历史截图写入 `.next-p3-review-evidence/`。P1/P2 和 P3 首轮证据仍位于 `.next-p12-evidence/` 和 `.next-p3-evidence/`。浏览器检查使用环回 HTTP 安全上下文，拦截通过校验的文件保存动作以核对文件名和字节数。
 
-完成同一份构建后，可运行 `node test/browser/v2-real.cjs` 用真实 Core、Caddy、PostgreSQL、Mailpit 和 Agents 验证。先按 [Windows 离线启动说明](../../deploy/README.v2-local.md) 准备依赖。脚本默认使用 `py -3.10`，也可用 `AETHER_V2_PYTHON` 指定 Python 3.10.x 可执行文件的绝对路径。脚本在 `apps/web/.next-p3-real-*/` 下新建数据和私有 CA，使用独立环回端口，SMTP 只接收 `@example.test`，测试结束关闭进程。用例覆盖邀请码与会话、当前账号的下载资格、120 字边界、CSV 分析、保留行号的原文检索及历史只读回看。此脚本仍断言三次各扣 3 点，和当前免费 CPU 规则有冲突，不能据此判定联合验收通过。安装包内容、签名配置、Windows 本机安装及 GPU 保留独立实机验收。
+完成同一份构建后，可运行 `node test/browser/v2-real.cjs` 用真实 Core、Caddy、PostgreSQL、Mailpit 和 Agents 验证。先按 [Windows 离线启动说明](../../deploy/README.v2-local.md) 准备依赖。脚本默认使用 `py -3.10`，也可用 `AETHER_V2_PYTHON` 指定 Python 3.10.x 可执行文件的绝对路径。脚本在 `apps/web/.next-p3-real-*/` 下新建数据和私有 CA，使用独立环回端口，SMTP 只接收 `@example.test`，测试结束关闭进程。用例覆盖邀请码与会话、当前账号的下载资格、120 字边界、CSV 分析、保留行号的原文检索及历史只读回看。脚本先启动 `127.0.0.1:57081` 的 Web，再向隔离启动器声明并核对监听 PID，浏览器从 `https://127.0.0.2:57043` 进入。测试结束先撤回实例证明、关闭后端，再停止 Web。安装包内容、签名配置、Windows 本机安装及 GPU 保留独立实机验收。
+
+免费 CPU 定向夹具和真实依赖用例都检查商品文案 120/121 字符、160 行 CSV、原文第 4 行检索、免费确认和历史只读。通过 CDP 对照浏览器提交和回执，再读取任务详情，检查预算、花费均为零，余额与可用额均为 30 点，无冻结，整数及最小单位流水只含初始发放。定向夹具还注入失败与回执丢失，预期代理输出一次 `ECONNRESET`，只按原幂等键查询，不重复提交。测试不触发模型计费或真实充值。
 
 ## 本地原型的验证范围
 

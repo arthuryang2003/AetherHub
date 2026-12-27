@@ -6,12 +6,23 @@
 
 ```powershell
 Get-ChildItem -File -Filter '*.mjs' | ForEach-Object { node --check $_.Name; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
-node --test selftest.mjs p34.selftest.mjs
+node --test selftest.mjs p34.selftest.mjs path-b-lifecycle.selftest.mjs
 ```
 
 合成用例验证实例字段、TCP 审计解析、SMTP 域限制探针、邀请码断言和历史分页。实际 Chromium 连接随机回环端口上的临时 HTTPS 夹具，验证回执丢失恢复及出站阻断。夹具结果计入脚本自测。
 
-运行器仅将文件写入 `.local/`。邀请码、验证码、Cookie、设备凭据和原始响应体在内存中处理，报告和截图不记录这些值。正式视觉截图保存在 `.local/visual-*/`，只拍摄关闭登录弹窗后的页面。临时 Chromium 配置和自测证书随运行清理。
+.3 浏览器驱动将每台设备的 CLI 凭据和运行锁放在本轮独立的 `.local/native-*` 下。DPAPI 和聊天归档仍使用 Windows 当前用户及系统已知文件夹，只有经过确认的独立标准测试用户或 VM 可运行原生配对。单独修改 `LOCALAPPDATA` 无法隔离这些资料。
+
+浏览器测试输出写入 `.local/`。邀请码、验证码、Cookie、设备凭据和原始响应体在内存中处理，报告和截图不记录这些值。正式视觉截图保存在 `.local/visual-*/`，只拍摄关闭登录弹窗后的页面。临时 Chromium 配置和自测证书随运行清理。
+
+### 暂停与断联
+
+单独执行 `node --test path-b-lifecycle.selftest.mjs`，用 Node 子进程模拟客户端协议。自测不连接 Core，不启动原生节点，不证明实机恢复。实际路径 B 在 `--scenario full` 中执行以下检查。
+
+1. 浏览器批准后，等待配对进程报告已保存并正常退出，再运行同一份经摘要核验的 EXE。首个心跳确认所需能力，重启须有不同的新旧 PID。第二轮用 `/fixture-long-zh` 验证 24 KiB 回复，第三轮跨窗口追问，重启后逐字核对。
+2. 原进程在线时，用同一凭据运行 `pause`。命令确认、工作进程报告暂停并正常退出、同一主电脑 API 返回 `paused` 三者均须满足。重新启用后等首个心跳和 `available`。
+3. 断联时只强制结束本轮工作进程，不调用暂停。按服务端最后心跳起算 45 秒自然过期，轮询同一设备直至 `offline`，期间见到 `paused` 即失败。恢复后再验证临时对话和手动保存。
+4. 单设备命令不验证换机。第二台设备要有独立 Windows 测试资料，仅提供另一个 EXE 文件名不能证明隔离。
 
 ## 本地正式联调
 
@@ -53,7 +64,7 @@ node api.mjs invite-expiry
   验证浏览器配对、由浏览器发起真实 `cpu-summary-v1` 任务并比对浏览器任务 ID / API / 原生节点 `CPU task claimed` 与 `CPU task receipt` 日志、多轮对话与 24 KiB 主电脑存储、原生进程重启恢复（新旧 PID 不同且历史完整恢复）、暂停/掉线/临时聊天手动保存以及未知回执只读查询。
 - **后续真实跨端联调所需条件**：需待 Core、Deploy 隔离启动器及 Windows 节点（绑定对应 HTTPS Origin 与本次 CA）就绪后，由队长指定唯一跨端执行者启动；禁止在无独立实例证明或共用环境直接执行真实外发或跨端测试。
 
-两个浏览器入口的 `$approvedInstance` 是队长认可的实例证明中 `instance` 字段，要求证明包含当前 `56881` Web 监听。也可使用 `--web-profile $managedBasename` 消费 Web 席位已运行并批准的项目受管实例。命名、端口及核验条件见联合验收说明。工作流回归使用专用合成邮箱，额度与普通浏览器路径的 30→27 独立。同一隔离库的发码限额在重启后保留，运行 API 或浏览器套件前按服务返回的 `Retry-After` 留出窗口。[P3/P4 联合验收](P34-acceptance.md)
+两个浏览器入口的 `$approvedInstance` 是队长认可的实例证明中 `instance` 字段，要求证明包含当前 `56881` Web 监听。也可使用 `--web-profile $managedBasename` 消费 Web 席位已运行并批准的项目受管实例。命名、端口及核验条件见联合验收说明。工作流回归与普通浏览器路径分别使用合成账号。三项 CPU 应用提交预算和实际花费均为零，余额及可用额保持 30 点，冻结为零，流水只含初始发放。同一隔离库的发码限额在重启后保留，运行 API 或浏览器套件前按服务返回的 `Retry-After` 留出窗口。[P3/P4 联合验收](P34-acceptance.md)
 
 此前真实定点复验覆盖了旧聊天路径。完整 `node api.mjs` 需待共享网关与主电脑请求头契约就绪后复跑，夹具自测和定点日志各自单列。
 

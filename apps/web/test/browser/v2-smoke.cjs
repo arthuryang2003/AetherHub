@@ -5,7 +5,7 @@ const {once} = require('node:events');
 const {mkdirSync} = require('node:fs');
 const {join} = require('node:path');
 const {launch, sleep} = require('./cdp.cjs');
-const {workflowRegression} = require('./workflow-regression.cjs');
+const {workflowRegression, freeDialog, freeReceipt, freeWallet} = require('./workflow-regression.cjs');
 const {fixture, accountA, accountB, accountC, ownerEmail, inviteA, inviteB, invitationExpired, cookieName, windowsPath} = require('./v2-fixture.cjs');
 
 const here = join(__dirname, '..', '..');
@@ -240,9 +240,9 @@ async function workflows(browser, mock) {
   await page.until('!document.querySelector("dialog form > .av-primary").disabled', 'invitation retries wait for Retry-After');
   await page.click('登录');
   await urlIs(page, '/dashboard');
-  await page.text('有任务？交给');
-  await page.text('30 点');
-  await page.until('document.querySelector("[aria-label=选择应用]")?.options.length > 2', 'new task catalog');
+  await page.text('今天想完成什么？交给');
+  await page.text('30.00 积分');
+  await page.until('document.querySelector("[aria-label=选择模型或应用]")?.options.length > 2', 'new task catalog');
   const cookie = (await context.cookies()).find(item => item.name === cookieName);
   assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'Lax' && cookie.path === '/');
   assert.equal(await page.evaluate('document.cookie.includes("__Host-aetherhub_session")'), false);
@@ -280,7 +280,7 @@ async function workflows(browser, mock) {
   await page.until('document.querySelector("#livestage-script")?.value === "账号 A 的私有台词"', 'device route preserves script');
   await page.click('新任务');
   await urlIs(page, '/dashboard');
-  await page.until('document.querySelector("[aria-label=选择应用]")?.options.length > 2', 'task catalog');
+  await page.until('document.querySelector("[aria-label=选择模型或应用]")?.options.length > 2', 'task catalog');
   mock.flags.recommendation = 'choices';
   await page.click('帮我推荐');
   await page.text('适合准备商品文案');
@@ -290,12 +290,12 @@ async function workflows(browser, mock) {
   await page.until(`document.querySelector(${JSON.stringify(product)})?.value === "预填的测试商品"`, 'copywriter prefill');
   assert.equal(mock.calls.filter(call => call.method === 'POST' && call.path === '/api/runs').length, 0);
   await fill(page, product, '账号 A 的私有水杯');
-  await page.click('查看费用并确认');
-  await page.text('成功扣 3 点');
+  await freeDialog(page, '确认生成商品文案');
+  const wallet = await freeWallet(page);
   await page.key('Escape');
   await page.until('!document.querySelector("dialog[open]")', 'run confirmation cancelled');
   assert.equal(mock.calls.filter(call => call.method === 'POST' && call.path === '/api/runs').length, 0);
-  await page.click('查看费用并确认');
+  await freeDialog(page, '确认生成商品文案');
   mock.flags.submission = 'lost';
   mock.flags.lookupMisses = 1;
   await page.click('确认生成');
@@ -304,7 +304,8 @@ async function workflows(browser, mock) {
   await page.text('暂未找到本次任务');
   await page.click('查询本次任务');
   await page.text('合成模板结果 · 账号 A 的私有水杯');
-  await page.text('27 点');
+  await freeReceipt(page, wallet, 'copywriter', {recovered: true});
+  await page.text('30.00 积分');
   await page.click('复制结果');
   await page.text('已复制结果');
   assert.equal(await page.evaluate('fixtureClipboard'), '合成模板结果 · 账号 A 的私有水杯');
@@ -312,7 +313,7 @@ async function workflows(browser, mock) {
   assert.equal(submitted.length, 1);
   assert.equal(mock.calls.filter(call => call.path === '/api/runs/by-idempotency-key' &&
     call.key === submitted[0].key && call.method === 'GET').length, 2);
-  await page.shot(join(evidence, 'copywriter-confirmed-27-points.png'));
+  await page.shot(join(evidence, 'copywriter-confirmed-free.png'));
   await page.click('查看运行记录');
   await page.text('原始输入');
   await page.text('账号 A 的私有水杯');
@@ -332,15 +333,19 @@ async function workflows(browser, mock) {
   await page.evaluate('document.querySelector(".av-page .av-app-card").click()');
   await page.until(`document.querySelector(${JSON.stringify(product)})?.value === "账号 A 的私有水杯"`, 'instance inputs restored');
   mock.flags.submission = 'failed';
-  await page.click('查看费用并确认');
+  await freeDialog(page, '确认生成商品文案');
   await page.click('确认生成');
   await page.text('生成失败。可编辑输入后重新确认');
-  await page.text('27 点');
+  await freeReceipt(page, wallet, 'copywriter', {status: 'FAILED'});
+  await page.text('30.00 积分');
   await page.click('积分与账单');
   await urlIs(page, '/dashboard/wallet');
-  await page.text('扣减');
+  await page.until('document.querySelector(".points-wallet-table tbody td")?.textContent === "发放 / 兑换"', 'initial grant in wallet');
+  assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".points-wallet-balances dd")].map(el => el.textContent)'),
+    ['30.00 积分', '0.00 积分', '30.00 积分']);
+  assert.equal(await page.evaluate('document.querySelectorAll(".points-wallet-table tbody tr").length'), 1);
   assert.ok(!await page.evaluate('document.body.innerText.includes("签发邀请码")'));
-  await page.text('27 点');
+  await freeWallet(page, wallet);
   await page.click('模型服务');
   await urlIs(page, '/dashboard/models');
   await page.text('当前范围没有已保存的服务');
@@ -355,7 +360,7 @@ async function workflows(browser, mock) {
   await second.key('Escape');
   await second.until('!document.querySelector("dialog.av-mobile-nav[open]")', 'mobile nav Escape');
   await second.goto(origin + '/dashboard');
-  await second.text('有任务？交给');
+  await second.text('今天想完成什么？交给');
   await noOverflow(second);
   await second.shot(join(evidence, 'new-task-390x844.png'));
   await second.close();
@@ -564,7 +569,7 @@ async function downloads(browser, mock) {
   await newcomer.click('登录');
   await newcomer.text('当前账号暂无可下载');
   await newcomer.goto(origin + '/dashboard/wallet');
-  await newcomer.text('30 点');
+  await newcomer.text('30.00 积分');
   await newcomer.text('尚未连接设备');
   assert.ok(!await newcomer.evaluate('document.body.innerText.includes("签发邀请码")'));
   assert.ok(mock.calls.filter(call => call.path.startsWith('/api/auth/email') || call.path.startsWith(windowsPath)).every(call => !call.query));
@@ -574,7 +579,7 @@ async function downloads(browser, mock) {
   await newcomer.close();
   await page.close();
   console.log('PASS internal test: admin issuance, invitation retry/reuse, guest gating, 4 viewports, signed and unsigned versions, pair flow, terms keyboard/consent, streamed progress, hash rejection and verified installer handoff');
-  console.log('PASS workflow regression: 120/121 code points, empty source, long CSV, preserved source lines, recommendation draft merge, fee confirmation and history');
+  console.log('PASS workflow regression: 120/121 code points, empty source, long CSV, preserved source lines, recommendation draft merge, free confirmation, receipts, unchanged wallet and history');
 }
 
 async function main() {
@@ -592,11 +597,48 @@ async function main() {
       if (i === 80 || next.exitCode !== null) throw new Error('Isolated Next.js build did not start');
       await sleep(150);
     }
-    browser = await launch(evidence);
-    await visual(browser, mock);
-    await animation(browser);
-    await workflows(browser, mock);
-    await downloads(browser, mock);
+    browser = await launch(evidence, ['--proxy-server=http://127.0.0.1:1', '--disable-quic']);
+    if (process.argv.includes('--free-cpu')) {
+      const page = await (await browser.context()).page();
+      await page.size(1440, 900);
+      await page.goto(origin + '/download');
+      await page.click('登录查看内测资格');
+      await signIn(page, accountC, inviteB);
+      mock.flags.recommendation = 'offline';
+      await workflowRegression(page, origin, evidence, 'fixture');
+      const before = await freeWallet(page);
+      for (const mode of ['lost', 'failed']) {
+        await page.goto(origin + '/dashboard/apps/copywriter');
+        await fill(page, 'textarea[name=product]', '合成水杯');
+        const offset = mock.calls.length;
+        mock.flags.submission = mode;
+        mock.flags.lookupMisses = 1;
+        await freeDialog(page, '确认生成商品文案');
+        await page.click('确认生成');
+        if (mode === 'lost') {
+          await page.text('提交结果待确认');
+          await page.click('查询本次任务');
+          await page.text('暂未找到本次任务');
+          await page.click('查询本次任务');
+          await page.text('合成模板结果 · 合成水杯');
+          await freeReceipt(page, before, 'copywriter', {recovered: true});
+        } else {
+          await page.text('生成失败。可编辑输入后重新确认');
+          await freeReceipt(page, before, 'copywriter', {status: 'FAILED'});
+        }
+        const writes = mock.calls.slice(offset).filter(c => c.path === '/api/runs' && c.method === 'POST');
+        assert.equal(writes.length, 1);
+        const reads = mock.calls.slice(offset).filter(c => c.path === '/api/runs/by-idempotency-key');
+        assert.equal(reads.length, mode === 'lost' ? 2 : 0);
+        assert.ok(reads.every(c => c.method === 'GET' && c.key === writes[0].key));
+      }
+      await page.close();
+    } else {
+      await visual(browser, mock);
+      await animation(browser);
+      await workflows(browser, mock);
+      await downloads(browser, mock);
+    }
     assert.deepEqual(mock.problems, []);
     console.log(`PASS mock contract checks. Screenshots are in ${evidence}`);
   } finally {

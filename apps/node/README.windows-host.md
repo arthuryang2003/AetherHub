@@ -88,7 +88,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $fixtureNode
 
 ### 礼部浏览器驱动交接
 
-浏览器入口为 [`tests/e2e/path-b-browser.mjs`](../../tests/e2e/path-b-browser.mjs)，启动顺序和参数见 [Windows 隔离联调](../../deploy/README.v2-local.md)。`--scenario full` 包含暂停与断联路径，两者的驱动行为仍待单独复核。原设备的恢复使用同一 Windows 测试资料。换机还需要 `--second-node-exe`、独立 Windows 测试资料和系统已知文件夹。
+浏览器入口为 [`tests/e2e/path-b-browser.mjs`](../../tests/e2e/path-b-browser.mjs)，启动顺序和参数见 [Windows 隔离联调](../../deploy/README.v2-local.md)。`--scenario full` 在在线时调用同一客户端的 `pause`，等待命令及原进程正常退出并核对同一设备的 `paused`。重启恢复 `available` 后，断联用例只异常终止测试持有的工作进程，等待心跳过期变为 `offline`。详见[驱动自测与实机边界](../../tests/e2e/README.md)。原设备的恢复使用同一 Windows 测试资料。换机还需要 `--second-node-exe`、独立 Windows 测试资料和系统已知文件夹。
 
 启动器将 `.3` 工件放在 `deploy/.aether/v2-model-fixture/run-<instance>/`。[浏览器预检](../../tests/e2e/path-b-profile.mjs) 核对同一轮目录、`core_build.exe`、`database.role`、CA 和监听归属。节点证据以新旧进程 PID / 启动时间、EXE 摘要、浏览器任务 `id` 和控制台 `CPU task claimed` / `CPU task receipt` 为准，记录时省略短码、凭据、中文正文及存档路径。
 
