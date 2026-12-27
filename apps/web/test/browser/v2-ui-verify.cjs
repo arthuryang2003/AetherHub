@@ -72,6 +72,8 @@ function createMockCore() {
     {id: 'nt_fixture_001', node_id: nodeId, kind: 'cpu-summary-v1', status: 'SUCCEEDED', created_at: stamp(), expires_at: expires(), result: {summary: '本机 CPU 文本摘要回执：核心链路已跑通。'}},
   ];
   let inferCount = 0;
+  let recentRun;
+
 
   // Real >16 KiB and <=24 KiB Chinese reply (~18.2 KiB UTF-8 bytes)
   const longChinese18k = '### 长回复测试（超过 16 KiB 且不超过 24 KiB 的中文回复）\n\n' +
@@ -180,6 +182,7 @@ function createMockCore() {
         return answer(200, {...conv, next_cursor: null});
       }
     }
+    if (path === '/api/recent' && method === 'GET' && recentRun) return answer(200, {items: [recentRun]});
     if (path === '/api/runs' && method === 'GET') return answer(200, {items: []});
     if (path === '/api/app-sessions') return answer(200, {sessions: []});
     if (path === '/api/instances' && method === 'GET') return answer(200, {items: []});
@@ -223,6 +226,13 @@ function createMockCore() {
           id: sidPersonal, name: '我的 OpenAI', provider_kind: 'openai', base_url: 'https://api.openai.com/v1',
           scope: 'personal', credential_configured: true, enabled: true, revision: 1,
           models: [{id: midPersonal, name: 'GPT-4o', model: 'gpt-4o', enabled: true}],
+        }, {
+          id: 'ms_' + '7'.repeat(48), name: '兼容服务', provider_kind: 'hops', base_url: 'https://hopsapi.com/v1',
+          scope: 'personal', credential_configured: true, enabled: true, revision: 1,
+          models: [
+            {id: 'mm_' + '7'.repeat(48), name: 'DeepSeek Chat', model: 'deepseek-chat', enabled: true},
+            {id: 'mm_' + '8'.repeat(48), name: '停用模型', model: 'disabled', enabled: false},
+          ],
         }],
       });
     }
@@ -318,6 +328,7 @@ function createMockCore() {
   return {
     server, calls, conversations, longBytes,
     setRegistrationOpen: v => { registrationOpen = v; },
+    setRecentRun: status => { recentRun = {kind: 'run', id: 'run_fixture', app_id: 'copywriter', status, title: '水杯新品上架文案', updated_at: stamp()}; },
     setBalanceMinor: v => { balanceMinor = v; },
     setPrimaryBound: v => { primaryBound = v; },
     setHistoryMaxBytes: v => { historyMaxBytes = v; },
@@ -421,12 +432,65 @@ async function main() {
       await page.text('今天想完成什么？');
       await assertInViewportAndClickable(page, '.av-composer textarea', `dashboard-${w}x${h}`);
       await assertInViewportAndClickable(page, '.av-composer-actions select', `dashboard-${w}x${h}`);
+      await assertInViewportAndClickable(page, '.av-spaces a[href="/dashboard/market"]', `store-tab-${w}x${h}`);
+      assert.equal(await page.evaluate('document.querySelectorAll(".av-sidebar a[href^=\\"/dashboard/chat/\\"]").length'), 0, 'no model brands in the main sidebar');
       const consoleRect = await page.evaluate('document.querySelector(".av-console").getBoundingClientRect().width');
       assert.ok(Math.abs(consoleRect - w) <= 1, `dashboard-${w}x${h}: .av-console width ${consoleRect} != ${w}`);
       await noOverflow(page, `dashboard-${w}x${h}`);
       await page.shot(join(evidence, `dashboard-${w}x${h}.png`));
     }
     console.log('PASS dashboard: 4 viewports full width, no clipping, controls clickable');
+
+    // Switch spaces inside the same console. Back to work must not change the account, draft or model.
+    const inferenceCount = () => mock.calls.filter(c => c.path === '/api/model-inference' && c.method === 'POST').length;
+    const beforeNavigation = inferenceCount();
+    await page.until('document.querySelector(".av-composer-actions select")?.textContent.includes("平台旗舰")', 'model catalog ready');
+    const draftModel = await page.evaluate(`(() => {
+      const sel = document.querySelector('.av-composer-actions select');
+      sel.value = [...sel.options].find(o => o.textContent.includes('平台旗舰')).value;
+      sel.dispatchEvent(new Event('change', {bubbles: true}));
+      return sel.value;
+    })()`);
+    await page.focus('.av-composer textarea');
+    await page.type('未提交的工作台草稿');
+    await page.click('应用商店');
+    await page.focus('.av-market-filter input');
+    await page.type('CSV');
+    await page.until('document.querySelectorAll(".av-market-grid a").length === 1', 'store filter');
+    await page.click('工作台');
+    await page.until('document.querySelector(".av-composer-actions select")?.value === ' + JSON.stringify(draftModel), 'mobile model selection restored');
+    assert.equal(await page.evaluate('document.querySelector(".av-composer textarea").value'), '未提交的工作台草稿');
+    assert.equal(await page.evaluate('document.querySelector(".av-composer .av-send").disabled'), true, 'never authorize on restore');
+    await page.click('应用商店');
+    await page.until('document.querySelector(".av-market-filter input")?.value === "CSV"', 'store query restored');
+    await page.click('打开导航');
+    await page.click('AI 对话');
+    await page.until('document.querySelectorAll(".av-model-entry").length === 5', 'all enabled personal + platform models');
+    await page.text('DeepSeek Chat');
+    assert.equal(await page.evaluate('document.body.innerText.includes("停用模型")'), false, 'disabled choices stay hidden');
+    for (const [w, h] of viewports) {
+      await page.size(w, h);
+      await noOverflow(page, `model-picker-${w}x${h}`);
+      await page.shot(join(evidence, `model-picker-${w}x${h}.png`));
+    }
+    await page.focus('input[aria-label="搜索模型"]');
+    await page.type('旗舰');
+    await page.until('document.querySelectorAll(".av-model-entry").length === 1', 'filter models by name');
+    await page.click('使用 平台旗舰 开始新对话');
+    await page.until('location.pathname === "/dashboard/chat/general" && document.querySelector(".av-chat-model-row select")?.value === ' + JSON.stringify(draftModel), 'compatible model routed and selected');
+    await page.focus('#av-chat-prompt');
+    await page.type('独立对话草稿');
+    await page.click('应用商店');
+    await page.until('!!document.querySelector(".av-market-grid a")', 'return to store');
+    await page.click('工作台');
+    await page.until('document.querySelector("#av-chat-prompt")?.value === "独立对话草稿"', 'return to the same chat draft');
+    await page.until('document.querySelector(".av-chat-model-row select")?.value === ' + JSON.stringify(draftModel), 'chat model restored');
+    await page.click('全部模型');
+    await page.until('document.querySelector(".av-model-entry a")?.textContent === "继续原对话"', 'preserve private draft instead of overwriting it');
+    await page.click('继续原对话');
+    await page.until('document.querySelector("#av-chat-prompt")?.value === "独立对话草稿"', 'return to original draft');
+    assert.equal(inferenceCount(), beforeNavigation, 'space changes and model selection must not trigger inference');
+    console.log('PASS workbench: dynamic models, mobile navigation, store filters, separate drafts, no implicit sends');
 
     // 4. Dashboard direct chat with bound primary device:
     //    Turn 1 (short, 200/50 -> exact 0.35), Turn 2 (>16 KiB <=24 KiB Chinese reply saved to primary!),
@@ -445,6 +509,7 @@ async function main() {
     await page.focus('.av-composer textarea');
     await page.type('第一轮直聊并同步主电脑');
     await page.evaluate('document.querySelector(".av-direct-consent-bar input").click()');
+    await page.until('document.querySelector(".av-composer .av-send")?.disabled === false', 'first chat ready after device and history check');
     await page.evaluate('document.querySelector(".av-composer .av-send").click()');
     await page.text('第 1 轮回复');
     await page.text('主电脑已保存');
@@ -508,7 +573,7 @@ async function main() {
       sel.value = opt.value;
       sel.dispatchEvent(new Event('change', {bubbles: true}));
     })()`);
-    await page.text('当前对话属于当前助手历史流');
+    await page.text('切换后将开始新会话');
     await page.click('保持当前对话');
     assert.equal(await page.evaluate('document.querySelector(".av-composer textarea").value'), '刷新模型前保留的草稿', 'cancelled switch preserves draft');
     // Model refresh must NOT clear conversation or draft!
@@ -538,6 +603,14 @@ async function main() {
     assert.equal(mock.calls.filter(c => c.path === '/api/model-inference' && c.method === 'POST').length, postsBeforeConflictCheck, '409 receipt check must not resend POST');
     await page.click('清除并继续');
 
+    await page.click('应用商店');
+    await page.until('!!document.querySelector(".av-market-grid a")', 'store from direct conversation');
+    await page.click('工作台');
+    await page.until('document.querySelectorAll(".av-direct-messages > li").length === 6', 'workbench thread restored');
+    await page.until('document.querySelector(".av-composer-actions select")?.selectedOptions[0]?.textContent.includes("平台 GPT")', 'workbench model restored');
+    assert.equal(inferenceCount(), postsBeforeConflictCheck, 'no rerun on resume');
+    await page.until('document.querySelector(".av-direct-consent-bar input")?.checked === false', 'recheck consent on resume');
+
     // Full-screen handoff: preserves conversation & model without re-sending!
     const postsBeforeHandoff = mock.calls.filter(c => c.path === '/api/model-inference' && c.method === 'POST').length;
     await page.click('全屏对话');
@@ -565,6 +638,9 @@ async function main() {
     await page.size(1440, 900);
     await page.focus('#av-chat-prompt');
     await page.type('请输出 18KiB 测试旧节点拒绝');
+    await page.evaluate('document.querySelector(".av-chat-consent-bar input").click()');
+    await page.until('document.querySelector(".av-chat-send-btn")?.disabled === false', 'new consent after store visit');
+    await page.focus('#av-chat-prompt');
     await page.key('Enter');
     await page.text('后续较短轮次仍可继续保存');
     await page.focus('#av-chat-prompt');
@@ -578,6 +654,14 @@ async function main() {
     await page.text('主电脑已保存');
     mock.setHistoryMaxBytes(24576);
     console.log('PASS old-node rejection reports unsaved range and subsequent short turn still saves');
+
+    const beforeResume = inferenceCount();
+    await page.click('应用商店');
+    await page.until('!!document.querySelector(".av-market-grid a")', 'visit store from saved chat');
+    await page.click('工作台');
+    await page.text('长回复测试（超过 16 KiB 且不超过 24 KiB 的中文回复）');
+    await page.until('document.querySelector(".av-chat-model-row select")?.selectedOptions[0]?.textContent.includes("平台 GPT")', 'long chat model restored');
+    assert.equal(inferenceCount(), beforeResume, 'store return must never rerun a chat');
 
     // 5c. Platform Hops model ("平台旗舰") routed to /dashboard/chat/general (NOT guessed into gpt/gemini)
     await page.goto(origin + '/dashboard/chat/general');
@@ -638,6 +722,19 @@ async function main() {
     await page.text('本机 CPU 文本摘要回执');
     await noOverflow(page, 'devices-1440x900');
     await page.shot(join(evidence, 'devices-1440x900.png'));
+
+    mock.setRecentRun('RUNNING');
+    await page.goto(origin + '/dashboard');
+    await page.until('document.querySelector(".av-sidebar .av-recent a small")?.textContent === "运行中"', 'active run in sidebar');
+    await page.focus('.av-composer textarea');
+    await page.type('整理下一批产品的上架计划');
+    await page.shot(join(evidence, 'dashboard-running-1440x900.png'));
+    const posts = inferenceCount();
+    mock.setRecentRun('SUCCEEDED');
+    await page.until('document.querySelector(".av-sidebar .av-recent a small")?.textContent === "已完成"', 'recent tasks refresh in place', 15000);
+    assert.equal(await page.evaluate('document.querySelector(".av-composer textarea").value'), '整理下一批产品的上架计划');
+    assert.equal(inferenceCount(), posts, 'status refresh is read-only');
+    console.log('PASS task status: running to completed without leaving the composer');
 
     await page.close();
     console.log(`ALL STRICT-CONTRACT V2 FIXTURE VERIFICATION PASSED. Evidence: ${evidence}`);

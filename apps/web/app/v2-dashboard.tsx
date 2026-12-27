@@ -1,6 +1,6 @@
 'use client';
 
-import {ArrowLeft, ArrowRight, AudioWaveform, Bot, Boxes, Check, Copy, Cpu, FileSpreadsheet, FileText, LayoutGrid, Monitor, Plus, RefreshCw, Search, ShieldCheck, Sparkles} from 'lucide-react';
+import {ArrowLeft, ArrowRight, AudioWaveform, Boxes, Check, Copy, FileSpreadsheet, FileText, Monitor, Plus, RefreshCw, Search, ShieldCheck, Sparkles} from 'lucide-react';
 import Link from 'next/link';
 import {useRouter, useSearchParams} from 'next/navigation';
 import {Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
@@ -8,17 +8,18 @@ import {api, ApiError, body, cookieSession, displayPoints, minorPoints, points, 
 import {ChatContent} from './chat-content';
 import {chatEnterSends} from './chat-policy';
 import {AssistantCenter, ChatWorkspace} from './v2-chat-workspace';
-import {allChatModelChoices, assistantForChoice, authorizationBindingKey, CHAT_MESSAGE_MAX_BYTES, chatBytes, contextFor, isAssistant, validChatMessage, type Assistant, type ChatModelChoice} from './v2-chat-policy';
+import {assistantForChoice, authorizationBindingKey, CHAT_MESSAGE_MAX_BYTES, chatBytes, contextFor, isAssistant, validChatMessage, type Assistant} from './v2-chat-policy';
 import {PrimarySettings, primarySummary, usePrimary} from './chat-primary';
 import {useChatArchive, type UnwritableSaveInfo} from './chat-archive';
 import {
   billingStatusLabels, classifyInferenceError, mergeDisplayTurns, PlatformBudgetBar, unsavedRangeSummary,
   type CachedAuthorization, type ChatAttempt, type LocalTurn, type UnwritableTurnGroup,
 } from './chat-session-shared';
-import {useRecentChatNavigation} from './recent-chat';
+import {ModelOptions, useChatModelCatalog} from './chat-model-catalog';
+import {hasPrivateDraft, useRecentChatNavigation, useRememberChat} from './recent-chat';
 import {appDetail, categoryName, categoryOf} from './catalog';
-import {createModelInferenceId, modelServiceApi, type ModelInferenceTurn, type ModelServiceListing, type PlatformCatalogListing} from './model-service-client';
-import {formatMinorRate, minimumPlatformChargeMinor, recommendedPlatformChargeMinor} from './model-service-policy';
+import {createModelInferenceId, modelServiceApi, type ModelInferenceTurn} from './model-service-client';
+import {minimumPlatformChargeMinor, recommendedPlatformChargeMinor} from './model-service-policy';
 import {ModelServiceWorkspace} from './model-service-workspace';
 import {NodeWorkspace} from './node-workspace';
 import {OwnGpuExperience} from './own-gpu-experience';
@@ -33,7 +34,7 @@ import {emptyDraft, TemplateWorkbench} from './v2-template';
 import {prefillDraft, taskAppName, workflowFor} from './v2-workflow-policy';
 
 const titles: Record<string, string> = {new: '新任务', 'my-apps': '我的应用', runs: '运行记录', devices: '设备中心',
-  models: '模型服务', wallet: '积分与账单', account: '账户设置', chat: 'AI 助手'};
+  models: '模型服务', wallet: '积分与账单', account: '账户设置', chat: 'AI 对话'};
 const appPath = (id: string) => `/dashboard/apps/${encodeURIComponent(id)}`;
 const runPath = (id: string) => `/dashboard/runs/${encodeURIComponent(id)}`;
 const usesGpu = (app: App) => app.id === 'livetalking' || app.execution === 'user_node';
@@ -58,7 +59,7 @@ export function DashboardPage({section, id}: {section: string; id?: string}) {
       phase === 'unavailable' ? <Feedback alert action={() => void cookieSession.restore()}>暂时无法确认登录状态。</Feedback> :
       <Feedback action={() => signIn(() => {})} label="邮箱登录">登录后即可使用这个工作区。</Feedback>}
   </section>;
-  if (section === 'new') return <NewTask/>;
+  if (section === 'new') return <NewTask key={primary.view.generation}/>;
   if (section === 'my-apps') return <MyApps/>;
   if (section === 'models') return <div className="av-page"><ModelServiceWorkspace/></div>;
   if (section === 'wallet') return <div className="av-page">{actor && missingWalletActor === actor ? <LedgerPage/> :
@@ -70,21 +71,17 @@ export function DashboardPage({section, id}: {section: string; id?: string}) {
 }
 
 const examples = [
-  ['GPT / Gemini', '对比 GPT 与 Gemini 在产品文案与数据分析上的适用场景，给出三点建议'],
+  ['拆解计划', '帮我把新品上线计划拆成有先后顺序的任务，列出每一步的验收标准。'],
   ['商品文案', '为 500 mL 户外水杯整理三个卖点并写一段上架文案'],
   ['数据分析', '帮我准备一份 CSV 销售明细检查清单，重点看合计与异常值'],
   ['文档整理', '整理本周新品上线准备事项和验收清单'],
 ];
 
-const quickApps = [
-  {href: '/dashboard/chat/gpt', label: 'GPT', tag: '模型', icon: Bot},
-  {href: '/dashboard/chat/gemini', label: 'Gemini', tag: '模型', icon: Sparkles},
-  {href: '/dashboard/apps/copywriter', label: '商品文案', tag: 'CPU', icon: FileText},
-  {href: '/dashboard/apps/csv-insights', label: 'CSV 分析', tag: 'CPU', icon: FileSpreadsheet},
-  {href: '/dashboard/apps/knowledge-digest', label: '知识检索', tag: 'CPU', icon: Search},
-  {href: '/dashboard/devices#local-tasks', label: '本地文本摘要', tag: '本机', icon: Monitor},
-  {href: '/dashboard/market', label: '应用市场', tag: '全部', icon: LayoutGrid},
-];
+function AppIcon({app, size = 20}: {app: App; size?: number}) {
+  const Icon = usesGpu(app) ? AudioWaveform : app.id === 'csv-insights' ? FileSpreadsheet :
+    app.id === 'knowledge-digest' ? Search : FileText;
+  return <Icon size={size} aria-hidden="true"/>;
+}
 
 const makeDirectConversationId = () => `dash_${crypto.randomUUID().replace(/-/g, '')}`;
 
@@ -115,29 +112,30 @@ function NewTask() {
   const {actor} = useV2Session();
   const primary = usePrimary();
   const {drafts, guard} = useRecentChatNavigation();
-  const {query, setQuery, putDraft} = useConsole();
+  const {putDraft} = useConsole();
+  const draftKey = 'workbench:' + (primary.view.lastBinding ?? '');
+  const [restored] = useState(() => drafts.get(draftKey));
+  const [query, setQuery] = useState(restored?.prompt ?? '');
+  const [activeAssistant, setActiveAssistant] = useState<Assistant>(restored?.assistant ?? 'general');
   const catalog = useCatalog();
   const {items = []} = catalog.data ?? {};
-  const [listing, setListing] = useState<ModelServiceListing>();
-  const [platformCatalog, setPlatformCatalog] = useState<PlatformCatalogListing>();
-  const [modelsError, setModelsError] = useState(false);
-  const [modelRevision, setModelRevision] = useState(0);
-  const [selection, setSelection] = useState('');
+  const {grouped, allChoices, modelsLoaded, modelsError, refreshModels} = useChatModelCatalog();
+  const [selection, setSelection] = useState(restored?.modelKey ?? '');
   const [consent, setConsent] = useState(false);
   const [authorization, setAuthorization] = useState<CachedAuthorization | null>(null);
-  const [budgetByModel, setBudgetByModel] = useState<Record<string, number>>({});
-  const [conversationId, setConversationId] = useState(makeDirectConversationId);
-  const [temporary, setTemporary] = useState(false);
+  const [budgetByModel, setBudgetByModel] = useState<Record<string, number>>(() =>
+    restored?.modelKey && restored.budgetMinor ? {[restored.modelKey]: restored.budgetMinor} : {});
+  const [conversationId, setConversationId] = useState(() => restored?.tempConvId ?? makeDirectConversationId());
+  const [temporary, setTemporary] = useState(restored?.temporary ?? false);
   const [confirmTemp, setConfirmTemp] = useState(false);
   const [confirmSave, setConfirmSave] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
-  const [local, setLocal] = useState<LocalTurn | undefined>();
-  const [unwritable, setUnwritable] = useState<UnwritableTurnGroup[]>([]);
-  const [attempt, setAttempt] = useState<ChatAttempt>();
+  const [local, setLocal] = useState<LocalTurn | undefined>(restored?.local);
+  const [unwritable, setUnwritable] = useState<UnwritableTurnGroup[]>(restored?.unwritable ?? []);
+  const [attempt, setAttempt] = useState<ChatAttempt | undefined>(restored?.attempt);
   const [modelNotice, setModelNotice] = useState('');
   const [sending, setSending] = useState(false);
-  const [example, setExample] = useState<number | null>(null);
   const [candidates, setCandidates] = useState<RecommendationCandidate[]>([]);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
@@ -145,13 +143,8 @@ function NewTask() {
   const input = useRef<HTMLTextAreaElement>(null);
   const operation = useRef<AbortController | null>(null);
   const modelRequest = useRef<AbortController | null>(null);
-  const selectionRef = useRef(selection);
   const transcriptRef = useRef<HTMLOListElement>(null);
   const recommendedIntent = useRef('');
-
-  useEffect(() => {
-    selectionRef.current = selection;
-  }, [selection]);
 
   useEffect(() => () => {
     operation.current?.abort();
@@ -159,42 +152,22 @@ function NewTask() {
   }, []);
 
   useEffect(() => {
-    const op = new AbortController();
-    setModelsError(false);
-    void Promise.allSettled([
-      modelServiceApi.list('personal', op.signal),
-      modelServiceApi.platformCatalog(op.signal),
-    ]).then(([personalResult, platformResult]) => {
-      if (op.signal.aborted) return;
-      let anyOk = false;
-      const nextPersonal: ModelServiceListing = personalResult.status === 'fulfilled'
-        ? (anyOk = true, personalResult.value)
-        : {available: false, transport_available: false, inference_available: false, platform_manage_available: false, items: []};
-      const nextPlatform: PlatformCatalogListing = platformResult.status === 'fulfilled'
-        ? (anyOk = true, platformResult.value)
-        : {available: false, items: []};
-      setListing(nextPersonal);
-      setPlatformCatalog(nextPlatform);
-      if (!anyOk) setModelsError(true);
-      const nextGrouped = allChatModelChoices(nextPersonal, nextPlatform);
-      const nextAll: ChatModelChoice[] = [...nextGrouped.personal, ...nextGrouped.platform];
-      const currentKey = selectionRef.current;
-      if (currentKey && !currentKey.startsWith('app:') && !nextAll.some(item => item.key === currentKey)) {
-        setSelection('');
-        setConsent(false);
-        setAuthorization(null);
-        setModelNotice('模型列表已刷新，原所选模型配置或价格版本已更新，请重新选择并确认。当前对话与草稿已保留。');
-      }
-    });
-    return () => op.abort();
-  }, [modelRevision, actor]);
+    if (!modelsLoaded || !selection || selection.startsWith('app:') || allChoices.some(item => item.key === selection)) return;
+    setSelection('');
+    setConsent(false);
+    setAuthorization(null);
+    setModelNotice('原模型已不可用或价格已变，请重新选择。当前对话与草稿已保留。');
+  }, [allChoices, modelsLoaded, selection]);
 
-  const grouped = allChatModelChoices(listing, platformCatalog);
-  const allChoices: ChatModelChoice[] = [...grouped.personal, ...grouped.platform];
   const selectedChoice = allChoices.find(item => item.key === selection);
   const selectedAppId = selection.startsWith('app:') ? selection.slice(4) : '';
-  const activeAssistant: Assistant = selectedChoice ? assistantForChoice(selectedChoice) : 'gpt';
-  const archive = useChatArchive(activeAssistant);
+  // The task composer needs a restored conversation, never the entire history list.
+  const archive = useChatArchive(activeAssistant, restored, false);
+  useEffect(() => {
+    if (!selectedAppId || !catalog.data || catalog.data.items.some(item => item.id === selectedAppId)) return;
+    setSelection('');
+    setMessage('原应用已下架，请重新选择。草稿已保留。');
+  }, [catalog.data, selectedAppId]);
   const available = !!archive.node && !archive.relayDown;
   const detail = archive.detail;
   const activeConversationId = conversationId;
@@ -219,8 +192,14 @@ function NewTask() {
   const validAuth = authorization && authorization.bindingKey === currentBindingKey && authorization.expiresAt > Date.now() + 5000 ? authorization : null;
   const authCoversContext = !!validAuth && (selectedChoice?.scope === 'personal' || validAuth.maxChargeMinor >= requiredMinor);
   const authorizedOrConsented = authCoversContext || consent;
-  const storageReady = available || temporary;
-  const hasUnsavedOrDraft = !!(query.trim() || local || unwritable.length > 0 || attempt?.unknown || archive.pending || mergedDisplay.length > 0);
+  const checkingHistory = !temporary && !!archive.selected && (!detail || !!detail.next_cursor);
+  const storageReady = (available || temporary) && !checkingHistory;
+  useRememberChat(draftKey, {
+    assistant: activeAssistant, prompt: query, modelKey: selection, tempConvId: conversationId,
+    temporary, local, unwritable, attempt, pending: archive.pending, selected: archive.selected,
+    budgetMinor: budgetByModel[selection],
+  });
+  const hasUnsavedOrDraft = !!(query.trim() || local || unwritable.length > 0 || attempt?.unknown || archive.pending || mergedDisplay.length > 0 || archive.selected);
   const canStoreLocal = !!local && local.turns.some(turn => validChatMessage(turn.content));
 
   useLayoutEffect(() => {
@@ -233,12 +212,11 @@ function NewTask() {
     setConfirmSave(null);
   }, [archive.node, primary.view.generation]);
 
-  const catalogsReady = listing !== undefined && platformCatalog !== undefined;
   useEffect(() => {
     setConsent(false);
-    if (!catalogsReady) return;
+    if (!modelsLoaded) return;
     setAuthorization(current => current && current.bindingKey === currentBindingKey ? current : null);
-  }, [currentBindingKey, archive.node, available, temporary, catalogsReady]);
+  }, [currentBindingKey, archive.node, available, temporary, modelsLoaded]);
 
   useEffect(() => {
     if (mergedDisplay.length && transcriptRef.current) {
@@ -277,6 +255,8 @@ function NewTask() {
 
   function applyOption(nextValue: string, clearConversation = false) {
     if (clearConversation) {
+      if ((query || local || unwritable.length || archive.pending) && !keepConversation(false)) return;
+      setQuery('');
       archive.reset();
       setLocal(undefined);
       setUnwritable([]);
@@ -294,6 +274,7 @@ function NewTask() {
     setConsent(false);
     setAuthorization(null);
     const nextChoice = allChoices.find(item => item.key === nextValue);
+    if (nextChoice) setActiveAssistant(assistantForChoice(nextChoice));
     if (nextChoice?.scope === 'platform' && !budgetByModel[nextValue]) {
       const nextContext = clearConversation ? [] : (context?.messages ?? []);
       const initMinor = recommendedPlatformChargeMinor(nextChoice.pricing, nextContext, nextChoice.quota);
@@ -331,9 +312,14 @@ function NewTask() {
     input.current?.focus();
   }
 
-  function openFullscreenChat() {
+  function keepConversation(fullscreen: boolean) {
     const targetAssistant = activeAssistant;
     const handoffKey = `${targetAssistant}:${primary.view.lastBinding ?? ''}`;
+    if (hasPrivateDraft(drafts.get(handoffKey))) {
+      setPendingSwitch(null);
+      setModelNotice('全屏对话还有未处理的草稿或回执。请在「AI 对话」中处理后再切换。');
+      return false;
+    }
     drafts.set(handoffKey, {
       prompt: query,
       temporary,
@@ -344,10 +330,14 @@ function NewTask() {
       selected: archive.selected,
       modelKey: selectedChoice?.key,
       tempConvId: conversationId,
-      authorization: validAuth,
+      authorization: fullscreen ? validAuth : null,
       budgetMinor: maxChargeMinor || undefined,
     });
-    router.push(`/dashboard/chat/${targetAssistant}`);
+    return true;
+  }
+
+  function openFullscreenChat() {
+    if (keepConversation(true)) router.push('/dashboard/chat/' + activeAssistant);
   }
 
   async function sendDirectChat() {
@@ -555,28 +545,29 @@ function NewTask() {
     }
   }
 
-  const modelsLoaded = listing !== undefined && platformCatalog !== undefined;
   const canSubmitModel = !!selectedChoice && !!context && storageReady && !sending && !archive.busy && !archive.pending && !attempt?.unknown && authorizedOrConsented;
-  const canSubmitApp = !!selectedAppId && !busy && !!catalog.data;
+  const canSubmitApp = !busy && items.some(app => app.id === selectedAppId);
   const canSubmit = selectedChoice ? canSubmitModel : canSubmitApp;
   const modelLabel = selectedChoice ? (selectedChoice.scope === 'platform' ? selectedChoice.name : selectedChoice.modelName) : 'AI 助手';
-  const activeThread = mergedDisplay.length > 0;
+  const activeThread = mergedDisplay.length > 0 || !!archive.selected || !!archive.pending;
   const unsavedNotice = unsavedRangeSummary(unwritable, archive.pending, shownLocal.length, temporary);
 
   return <section className={`av-new${activeThread ? ' av-new-active' : ''}`}><div>
     {!activeThread && <>
-      <h1>今天想完成什么？交给 <em>AetherHub</em></h1>
-      <p className="av-new-sub">直接选择 GPT / Gemini 个人模型（0 积分）或平台模型（按 Token 计费），或切换普通 CPU 应用。</p>
-      <div className="av-chips">{examples.map(([label], i) => <button type="button" className="av-chip" key={label}
-        aria-expanded={example === i} onClick={() => setExample(value => value === i ? null : i)}>{label}</button>)}</div>
-      {example !== null && <button type="button" className="av-button av-example" onClick={() => {setQuery(examples[example][1]); input.current?.focus();}}>{examples[example][1]}</button>}
+      <h1>今天想完成什么？<span>交给 <em>AetherHub</em></span></h1>
+      <p className="av-new-sub">选一个模型开始对话，或用应用完成任务。</p>
+      <div className="av-chips" aria-label="示例提示">{examples.map(([label, prompt]) => <button type="button" className="av-chip" key={label}
+        title={prompt} onClick={() => {
+          setQuery(current => current ? current + '\n' + prompt : prompt);
+          input.current?.focus();
+        }}>{label}</button>)}</div>
     </>}
 
     {selectedChoice && !available && !temporary && <div className="av-direct-primary-bar">
       <span role="status">{primary.deviceName ? `${primary.deviceName} · ` : ''}{primarySummary(primary.view)}</span>
       {!confirmTemp ? <button type="button" className="av-chip-btn av-chip-accent" disabled={sending || !!archive.pending}
         onClick={() => setConfirmTemp(true)}>开启临时聊天</button> : <div className="av-direct-thread-actions">
-        <span>仅本页保留，不自动写入后台或本地</span>
+        <span>只保留在当前工作台，刷新后清除</span>
         <button type="button" className="av-chip-btn" onClick={() => setConfirmTemp(false)}>取消</button>
         <button type="button" className="av-button av-primary av-btn-sm" onClick={() => {setTemporary(true); setConfirmTemp(false); input.current?.focus();}}>确认开启临时聊天</button>
       </div>}
@@ -584,7 +575,7 @@ function NewTask() {
 
     {activeThread && <section className="av-direct-thread" aria-label="工作台对话">
       <div className="av-direct-thread-head">
-        <span>{temporary ? `临时聊天（仅本页保留 · ${modelLabel}）` : `${primary.deviceName ? primary.deviceName + ' · ' : ''}主电脑历史流 · ${modelLabel}`}</span>
+        <span>{temporary ? `临时聊天（仅本页保留 · ${modelLabel}）` : `${primary.deviceName ? primary.deviceName + ' · ' : ''}本机对话 · ${modelLabel}`}</span>
         <div className="av-direct-thread-actions">
           <button type="button" className="av-chip" disabled={sending} onClick={() => hasUnsavedOrDraft ? setConfirmReset(true) : resetDirectChat()}><Plus size={14}/> 新对话</button>
           <button type="button" className="av-chip" disabled={sending} onClick={openFullscreenChat}>全屏对话</button>
@@ -598,12 +589,17 @@ function NewTask() {
         </div>
       </div>}
       {pendingSwitch !== null && <div className="av-chat-warning" role="status">
-        <p>当前对话属于当前助手历史流。切换到其他助手或应用将开始新会话，不会自动转移或丢弃当前草稿，请选择操作：</p>
+        <p>切换后将开始新会话。原对话和草稿可在「AI 对话」中继续，不会发给新模型。</p>
         <div className="av-direct-thread-actions">
           <button type="button" className="av-chip-btn" onClick={() => setPendingSwitch(null)}>保持当前对话</button>
           <button type="button" className="av-chip-btn" onClick={() => {setPendingSwitch(null); openFullscreenChat();}}>去全屏继续当前对话</button>
           <button type="button" className="av-button av-primary av-btn-sm" onClick={() => applyOption(pendingSwitch, true)}>开启新会话并切换</button>
         </div>
+      </div>}
+      {checkingHistory && available && <div className="av-direct-thread-actions" role="status">
+        {archive.busy ? '正在读取对话…' : detail?.next_cursor ?
+          <button type="button" className="av-chip-btn" onClick={() => void archive.loadMessages()}>加载后续消息再继续</button> :
+          <button type="button" className="av-chip-btn" onClick={() => void archive.reload()}>重新读取对话</button>}
       </div>}
       {archive.error && <p className="av-error av-direct-notice" role="alert">{archive.error}</p>}
       {archive.receipt && <p className="av-chat-online av-direct-notice" role="status">{archive.receipt}</p>}
@@ -659,7 +655,7 @@ function NewTask() {
       event.preventDefault();
       if (canSubmit) submitPrimary();
     }}>
-      <textarea ref={input} aria-label="描述你的任务" placeholder={selectedChoice && !storageReady ? '请先开启临时聊天或连接主电脑…' : '输入问题直接与所选模型对话，或描述你的任务…'} value={query} maxLength={CHAT_MESSAGE_MAX_BYTES}
+      <textarea ref={input} aria-label="描述你的任务" placeholder={checkingHistory ? '读取完整对话后即可发送…' : selectedChoice && !storageReady ? '请先开启临时聊天或连接主电脑…' : '输入问题，或描述想完成的任务…'} value={query} maxLength={CHAT_MESSAGE_MAX_BYTES}
         disabled={sending}
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
@@ -690,48 +686,42 @@ function NewTask() {
       <div className="av-composer-actions">
         <select aria-label="选择模型或应用" value={selection} onChange={event => selectOption(event.target.value)}
           disabled={sending || !!attempt?.unknown}>
-          <option value="">{!modelsLoaded ? '正在读取模型…' : '选择模型或应用（不自动选收费模型）'}</option>
-          {grouped.personal.length > 0 && <optgroup label="我的模型（个人 Key · 0 积分）">
-            {grouped.personal.map(item => <option key={item.key} value={item.key}>
-              {item.modelName} · {item.serviceName}（个人 Key · 0 积分）
-            </option>)}
-          </optgroup>}
-          {grouped.platform.length > 0 && <optgroup label="平台模型（按 Token 积分计费）">
-            {grouped.platform.map(item => <option key={item.key} value={item.key}>
-              {item.name}（输入 {formatMinorRate(item.pricing.input_minor_per_1k)} · 输出 {formatMinorRate(item.pricing.output_minor_per_1k)}）
-            </option>)}
-          </optgroup>}
+          <option value="">{!modelsLoaded ? '正在读取模型…' : '选择模型或应用'}</option>
+          <ModelOptions grouped={grouped}/>
           {items.length > 0 && <optgroup label="站内应用">
             {items.map(app => <option key={app.id} value={`app:${app.id}`}>{app.name}</option>)}
           </optgroup>}
         </select>
-        <button type="button" className="av-icon" disabled={sending} onClick={() => setModelRevision(v => v + 1)} aria-label="刷新模型列表"><RefreshCw size={15}/></button>
-        <Link className="av-chip" href="/dashboard/models">配置个人 Key</Link>
+        <button type="button" className="av-icon" disabled={sending} onClick={refreshModels} aria-label="刷新模型列表"><RefreshCw size={15}/></button>
+        <Link className="av-chip av-model-settings" href="/dashboard/models">模型设置</Link>
         {!activeThread && <button className="av-button av-recommend" type="button" onClick={() => void recommend()} disabled={busy || sending || !catalog.data || !query.trim()}><Sparkles size={15}/> {busy ? '推荐中…' : '帮我推荐'}</button>}
         <button type="submit" className="av-button av-primary av-send" aria-label={selectedChoice ? '发送消息' : '打开所选应用'}
           disabled={!canSubmit}>{sending ? '发送中…' : <ArrowRight size={19}/>}</button>
       </div>
       <div className="av-composer-foot">
         <span className={chatBytes(query) > CHAT_MESSAGE_MAX_BYTES ? 'av-error' : 'av-composer-hint'}>
-          {selectedChoice ? `${chatBytes(query)} / 24,576 字节${context ? ` · 本次外发 ${context.messages.length} 条` : ''}` : '无个人 Key 也可直接选用平台模型'}
+          {selectedChoice ? `${chatBytes(query)} / 24,576 字节${context ? ` · 本次外发 ${context.messages.length} 条` : ''}` : modelsLoaded ? `个人模型 ${grouped.personal.length} · 平台模型 ${grouped.platform.length}` : ''}
         </span>
         <span className="av-composer-hint">Enter 发送 · Shift+Enter 换行</span>
       </div>
     </form>
 
-    {modelsError && <p role="alert" className="av-error">暂时无法读取模型列表，请点击刷新重试。</p>}
+    {modelsError && <p role="alert" className="av-error">{modelsError}</p>}
     {!activeThread && <>
-      <nav className="av-quick-apps" aria-label="快捷入口">
-        {quickApps.map(({href, label, tag, icon: Icon}) => <Link key={href} href={href} className="av-quick-app">
-          <Icon size={15} aria-hidden="true"/> {label} <small>{tag}</small>
+      <nav className="av-quick-apps" aria-label="快捷应用">
+        {items.slice(0, 3).map(app => <Link key={app.id} href={appPath(app.id)} className="av-quick-app">
+          <AppIcon app={app}/><span>{app.name}</span>
         </Link>)}
+        <Link href="/dashboard/devices#local-tasks" className="av-quick-app">
+          <Monitor size={20} aria-hidden="true"/><span>本地文本摘要</span>
+        </Link>
       </nav>
       {catalog.pending ? <p className="av-muted" role="status">正在读取应用目录…</p> :
         catalog.error ? <Feedback alert action={catalog.reload}>暂时无法读取应用目录。草稿已保留，仍可直接选择模型对话。</Feedback> :
         !items.length ? <p className="av-muted" role="status">目录暂时没有上架应用，可直接选择模型开始对话。</p> :
-        <p className="av-muted"><Cpu size={14} style={{display: 'inline', verticalAlign: '-2px'}} aria-hidden="true"/> 主输入不会自动选择收费模型；确认授权后按 Enter 直接发送。</p>}
+        null}
     </>}
-    {message && <p role="status" className="av-muted">{message} <Link href="/dashboard/market">浏览市场</Link> · <Link href="/dashboard/models">配置个人 Key</Link></p>}
+    {message && <p role="status" className="av-muted">{message} <Link href="/dashboard/market">浏览商店</Link> · <Link href="/dashboard/models">模型设置</Link></p>}
     {candidates.length > 0 && <section className="av-candidates" aria-label="推荐应用">
       {candidates.map(({app_id, reason, prefill}) => <article className="av-card" key={app_id}>
         <h2>{items.find(app => app.id === app_id)?.name}</h2><p>{reason}</p>
@@ -772,11 +762,11 @@ function MarketPage() {
   }, [items, restoring, scroll]);
   // ActorConsole is keyed by identity. Don't accept edits in a provisional guest tree.
   if (restoring) return <section className="av-page" aria-busy="true">
-    <h1>应用市场</h1>
+    <h1>应用商店</h1>
     <Feedback>{items ? '正在恢复会话…' : '正在加载应用…'}</Feedback>
   </section>;
   return <section className="av-page">
-    <h1>应用市场</h1>
+    <h1>应用商店</h1>
     <div className="av-market-filter">
       <label>搜索应用<input type="search" value={filter.query} placeholder="输入应用名称或关键词"
         onChange={event => setFilter({...filter, query: event.target.value})}/></label>
@@ -789,7 +779,7 @@ function MarketPage() {
         label="清除筛选">{items?.length ? '没有符合筛选条件的应用。' : '目录暂时没有上架应用。'}</Feedback> :
       <div className="av-market-grid">{visible.map(app => <Link className="av-card av-app-card" key={app.id} href={appPath(app.id)}
         onClick={() => {scroll.current = window.scrollY;}}>
-        {usesGpu(app) ? <AudioWaveform size={24}/> : <FileText size={24}/>}
+        <AppIcon app={app} size={24}/>
         <h2>{app.name}</h2><p>{app.description}</p>
         <div className="av-app-card-foot">
           <AppPrice app={app}/>
@@ -816,7 +806,7 @@ function AppPage({id}: {id: string}) {
     return () => setGpuReadsDevices(false);
   }, [showGpu, setGpuReadsDevices]);
   if (!app) return <section className="av-page">
-    <Link className="av-back" href="/dashboard/market" scroll={false}><ArrowLeft size={16}/> 应用市场</Link>
+    <Link className="av-back" href="/dashboard/market" scroll={false}><ArrowLeft size={16}/> 应用商店</Link>
     {pending ? <Feedback>正在读取应用…</Feedback> : <Feedback alert={!!error} action={reload}>无法读取此应用，可能已下架。</Feedback>}
   </section>;
   const detail = appDetail(app);
@@ -841,7 +831,7 @@ function AppPage({id}: {id: string}) {
       });
     }}/></div>;
   return <section className="av-page">
-    <Link className="av-back" href="/dashboard/market" scroll={false}><ArrowLeft size={16}/> 应用市场</Link>
+    <Link className="av-back" href="/dashboard/market" scroll={false}><ArrowLeft size={16}/> 应用商店</Link>
     <header className="av-detail-head"><h1>{app.name}</h1><p>{app.description}</p><AppPrice app={app}/></header>
     {session ? workflow ? <TemplateWorkbench app={app} workflow={workflow} session={session} draft={draft} change={setDraft}/> :
       <Feedback>当前应用暂无可用的网页任务表单。</Feedback> :
@@ -859,7 +849,7 @@ function MyApps() {
       list.data?.items.length ? <div className="av-market-grid">{list.data.items.map(instance =>
         <Link key={instance.id} className="av-card av-app-card" href={appPath(instance.app_id)} onClick={() => putDraft(instance.app_id, {...instance.config, name: instance.name})}>
           <Boxes size={23}/><h2>{instance.name}</h2><p>{when(instance.updated_at)}</p></Link>)}</div> :
-        <div className="av-card av-feedback"><p>还没有使用过的应用。</p><Link className="av-button" href="/dashboard/market">浏览应用市场</Link></div>}
+        <div className="av-card av-feedback"><p>还没有使用过的应用。</p><Link className="av-button" href="/dashboard/market">浏览应用商店</Link></div>}
   </section>;
 }
 
@@ -920,8 +910,9 @@ function History() {
 }
 
 function RunPageDetail({id}: {id: string}) {
-  const {data: run, pending, reload} = useResource<RunDetail>(`/runs/${encodeURIComponent(id)}`);
-  const {putDraft} = useConsole();
+  const {putDraft, recent} = useConsole();
+  const summary = recent.data?.items.find(item => item.kind === 'run' && item.id === id);
+  const {data: run, pending, reload} = useResource<RunDetail>(`/runs/${encodeURIComponent(id)}`, summary?.updated_at);
   const workflow = run && workflowFor(run.app_id);
   const live = run?.app_id === 'livetalking' || run?.app_id === 'digital-human';
   return <section className="av-page">

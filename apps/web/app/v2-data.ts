@@ -11,7 +11,7 @@ export function runListPath(cursor?: string) {
   return `/runs?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
 }
 
-export function useResource<T>(path: string | null, revision = 0) {
+export function useResource<T>(path: string | null, revision: number | string = 0) {
   const [retry, setRetry] = useState(0);
   const [response, setResponse] = useState<{path: string; data?: T; error?: boolean}>();
   useEffect(() => {
@@ -55,17 +55,41 @@ export async function loadRecent(signal: AbortSignal, cursor?: string, source: R
   return {...page, source: 'runs', items: page.items.map(run => ({...run, kind: 'run'}))};
 }
 
+export function activeTask(item: RecentItem) {
+  return item.kind === 'run' ? ['PENDING', 'PREPARING', 'RUNNING', 'STOPPING', 'RECONCILING'].includes(item.status)
+    : ['PENDING', 'STARTING', 'READY'].includes(item.status) || item.release === 'pending';
+}
+
 export function useRecentActivity(actor: string | undefined, revision: number) {
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{data?: RecentPage; error?: boolean}>();
   useEffect(() => {
     if (!actor) return;
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
-    void loadRecent(signal)
-      .then(data => {if (!controller.signal.aborted) setResult({data});})
-      .catch(() => {if (!controller.signal.aborted) setResult({error: true});});
-    return () => controller.abort();
+    let loading = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      clearTimeout(timer);
+      if (document.hidden || loading || controller.signal.aborted) return;
+      loading = true;
+      try {
+        const data = await loadRecent(AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
+        if (controller.signal.aborted) return;
+        setResult({data});
+        if (data.items.some(activeTask)) timer = setTimeout(refresh, 10000);
+      } catch {
+        if (!controller.signal.aborted) setResult({error: true});
+      } finally {
+        loading = false;
+      }
+    };
+    void refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [actor, revision, retry]);
   return {...result, pending: !!actor && !result, reload: () => {setResult(undefined); setRetry(value => value + 1);}};
 }

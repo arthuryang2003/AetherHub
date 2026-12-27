@@ -1,0 +1,10 @@
+{
+	admin off
+	persist_config off
+}
+
+import Caddyfile.v2-routes
+
+https://deepaichain.net {
+	import aetherhub_v2_routes {$AETHER_V2_CORE_UPSTREAM:core:8080} {$AETHER_V2_WEB_UPSTREAM:web:3000}
+}

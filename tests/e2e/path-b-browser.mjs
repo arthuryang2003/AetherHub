@@ -121,6 +121,10 @@ async function configureModel(page) {
   offset = page.events.length;
   await clickText(page, '确认检查连接');
   await response(page, offset, /^\/api\/model-services\/ms_[a-f0-9]+\/connection$/, 200, 'synthetic Hops connection check');
+  await clickText(page, '读取上游目录');
+  offset = page.events.length;
+  await clickText(page, '确认读取目录');
+  await response(page, offset, /^\/api\/model-services\/ms_[a-f0-9]+\/models\/refresh$/, 200, 'read synthetic model catalog with separate consent');
   await wait(page, '(() => {const models = [...document.querySelectorAll(".model-discovery li code")].map(e => e.innerText).sort();'
     + 'return JSON.stringify(models) === ' + text(text(['claude-fixture', 'gemini-fixture', 'general-fixture', modelName])) + ';})()',
   'product displays exactly the four synthetic models');

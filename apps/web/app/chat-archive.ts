@@ -23,7 +23,7 @@ const id = () => crypto.randomUUID();
 const code = (error: unknown) => error instanceof ApiError ? error.code : undefined;
 const newList = (): ConversationList => ({items: [], next_cursor: null});
 
-export function useChatArchive(assistant: Assistant, restored?: {pending?: Pending; selected?: string}) {
+export function useChatArchive(assistant: Assistant, restored?: {pending?: Pending; selected?: string}, includeList = true) {
   const {view, refresh, current, bindingSignal, recheckHistory} = usePrimary();
   const node = availablePrimary(view.device);
   const [list, setList] = useState<ConversationList>();
@@ -124,12 +124,12 @@ export function useChatArchive(assistant: Assistant, restored?: {pending?: Pendi
   }, [assistant, sameBinding, select]);
 
   const read = useCallback((target: string) => run(target, async signal => {
-    await listPage(target, signal);
+    if (includeList) await listPage(target, signal);
     if (selectedRef.current && !signal.aborted) await detailPage(target, selectedRef.current, signal);
-  }), [detailPage, listPage, run]);
+  }), [detailPage, includeList, listPage, run]);
 
   useEffect(() => {
-    if (node) void read(node);
+    if (node && (includeList || selectedRef.current)) void read(node);
     else {
       setList(undefined);
       setDetail(undefined);
@@ -139,7 +139,7 @@ export function useChatArchive(assistant: Assistant, restored?: {pending?: Pendi
       active.current = null;
       setBusy(false);
     };
-  }, [node, read]);
+  }, [node, includeList, read]);
 
   function open(id: string, expected?: {node: string; access: AbortSignal}) {
     if (!node || !sameBinding(node) || pendingRef.current || active.current ||
@@ -257,7 +257,7 @@ export function useChatArchive(assistant: Assistant, restored?: {pending?: Pendi
         await detailPage(node, target.id, signal);
         setReceipt('主电脑已保存');
       }
-      await listPage(node, signal);
+      if (includeList) await listPage(node, signal);
     });
   }
 

@@ -2,7 +2,7 @@
 
 import {ChevronDown, History} from 'lucide-react';
 import {usePathname, useRouter} from 'next/navigation';
-import {createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode} from 'react';
+import {createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} from 'react';
 import {primarySummary, usePrimary} from './chat-primary';
 import type {ChatDraft} from './chat-session-shared';
 import {chatApi, historyUnavailable} from './v2-chat-client';
@@ -44,7 +44,7 @@ export function RecentChatNavigation({children}: {children: ReactNode}) {
   }, [intent, pathname, consume]);
 
   function open(target: Target) {
-    if (target.access.aborted || guard.current?.() || drafts.current.has(`${target.assistant}:${target.node}`)) return false;
+    if (target.access.aborted || guard.current?.() || hasPrivateDraft(drafts.current.get(`${target.assistant}:${target.node}`))) return false;
     setIntent({...target, from: pathname});
     const path = assistantPath(target.assistant);
     if (pathname !== path) router.push(path);
@@ -58,6 +58,24 @@ export function useRecentChatNavigation() {
   const value = useContext(Navigation);
   if (!value) throw new Error('Recent chat navigation missing');
   return value;
+}
+
+export function hasPrivateDraft(draft?: ChatDraft) {
+  return !!(draft?.prompt || draft?.local || draft?.unwritable?.length || draft?.attempt?.unknown || draft?.pending);
+}
+
+// Only the current console owns these drafts. Never put prompts or authorizations in URLs or web storage.
+export function useRememberChat(key: string, draft: ChatDraft) {
+  const {drafts} = useRecentChatNavigation();
+  const previous = useRef(key);
+  useLayoutEffect(() => {
+    if (previous.current !== key) {
+      drafts.delete(previous.current);
+      previous.current = key;
+    }
+    if (hasPrivateDraft(draft) || draft.modelKey || draft.selected || draft.temporary) drafts.set(key, draft);
+    else drafts.delete(key);
+  }, [draft, drafts, key]);
 }
 
 type List = {assistant: Assistant; node: string; access: AbortSignal; items: Conversation[]};
@@ -169,7 +187,7 @@ export function RecentChats({onNavigate}: {onNavigate: () => void}) {
     <div id={panelId} hidden={!expanded}>
       {expanded && <>
         <p role="status">{node ? '从主电脑读取最近会话' : primarySummary(view)}</p>
-        <label className="av-recent-chat-assistant">选择助手
+        <label className="av-recent-chat-assistant">历史分组
           <select value={assistant} disabled={!node} onChange={event => {
             const next = event.target.value;
             read(isAssistant(next) ? next : '');
@@ -180,7 +198,7 @@ export function RecentChats({onNavigate}: {onNavigate: () => void}) {
         </label>
         {busy && <p role="status">{items ? '正在核对主电脑…' : '正在读取最近对话…'}</p>}
         {notice && <p role="status">{notice}</p>}
-        {items?.length === 0 && <p role="status">此助手还没有会话。</p>}
+        {items?.length === 0 && <p role="status">此分组还没有会话。</p>}
         {!!items?.length && <ul>{items.map(item => <li key={item.id}>
           <button type="button" disabled={busy} onClick={() => jump(item)}>{item.title}</button>
         </li>)}</ul>}

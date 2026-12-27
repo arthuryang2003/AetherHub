@@ -6,7 +6,7 @@ import {ApiError, minorPoints} from './api-client';
 import type {ConversationTarget, Pending} from './chat-archive';
 import {isUnknownInference, type ModelBilling, type ModelDispatchView, type ModelInferenceTurn, type ModelUsage} from './model-service-client';
 import {formatMinorRate, minimumPlatformChargeMinor, MODEL_MAX_DAILY_BUDGET_MINOR, recommendedPlatformChargeMinor} from './model-service-policy';
-import type {ChatModelChoice} from './v2-chat-policy';
+import type {Assistant, ChatModelChoice} from './v2-chat-policy';
 
 export type ChatAttempt = {
   id: string;
@@ -37,6 +37,7 @@ export type CachedAuthorization = {
 };
 
 export type ChatDraft = {
+  assistant?: Assistant;
   prompt: string;
   temporary: boolean;
   local?: LocalTurn;

@@ -1,0 +1,124 @@
+name: aetherhub-v2-stage
+x-app: &app
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+  networks: [private]
+  mem_limit: 256m
+
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aetherhub_v2
+      POSTGRES_PASSWORD: ${STAGE_DB:?}
+    volumes: ["pg:/var/lib/postgresql/data"]
+    networks: [private]
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d aetherhub_v2"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+  assist:
+    <<: *app
+    image: ${STAGE_ASSIST_BASE:?}
+    entrypoint: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
+    environment:
+      RUNTIME_SECRET: ${STAGE_RUNTIME:?}
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes: ["./assist:/app:ro"]
+  core:
+    <<: *app
+    image: alpine:3.22
+    user: "65532:65532"
+    entrypoint: ["/api"]
+    depends_on:
+      db: {condition: service_healthy}
+      assist: {condition: service_started}
+    volumes: ["./bin/api:/api:ro", "./private/keys:/keys:ro"]
+    environment:
+      DATABASE_URL: postgres://postgres:${STAGE_DB:?}@db:5432/aetherhub_v2?sslmode=disable
+      RUNTIME_SECRET: ${STAGE_RUNTIME:?}
+      ASSIST_URL: http://assist:8100
+      STUDIO_URL: http://127.0.0.1:3001
+      CORE_ADDR: 0.0.0.0:8080
+      PLATFORM_ORIGIN: https://127.0.0.2:56443
+      GIN_MODE: release
+      CORE_MODE: private
+      CORE_AUTH_MODE: email-cookie
+      CORE_INLINE_WORKER: "true"
+      CORE_PUBLIC_REGISTRATION: "1"
+      CORE_ACCOUNTS_FILE: /keys/accounts.json
+      CORE_EMAIL_DELIVERY: local-smtp
+      CORE_EMAIL_LOCAL_SMTP: 127.0.0.1:1025
+      CORE_EMAIL_GATEWAY_TRUST_FILE: /keys/gateway
+      CORE_EMAIL_CODE_KEY_FILE: /keys/email-code
+      CORE_EMAIL_OPERATOR_USERNAME: stage-operator
+      CORE_EMAIL_OPERATOR_ADDRESS: operator@example.test
+      CORE_WALLET_OWNER_USERNAME: stage-operator
+      CORE_NODE_OPERATOR_USERNAME: stage-operator
+      CORE_NODE_ENABLED: "1"
+      CORE_NODE_GPU_ENABLED: "0"
+      CORE_MODEL_SERVICES_ENABLED: "1"
+      CORE_MODEL_SERVICE_MASTER_KEY_FILE: /keys/model
+      CORE_MODEL_SERVICES_TRANSPORT_ENABLED: "0"
+      CORE_MODEL_SERVICES_INFERENCE_ENABLED: "0"
+      CORE_PLATFORM_MODEL_BILLING_ENABLED: "0"
+  mail:
+    image: alpine:3.22
+    restart: unless-stopped
+    network_mode: service:core
+    user: "65532:65532"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    mem_limit: 96m
+    entrypoint: ["/mailpit"]
+    command: ["--listen", "127.0.0.1:8025", "--smtp", "127.0.0.1:1025", "--smtp-allowed-recipients", "(?i)@example[.]test$$", "--disable-version-check", "--smtp-disable-rdns", "--block-remote-css-and-fonts", "--quiet"]
+    volumes: ["./bin/mailpit:/mailpit:ro"]
+  web:
+    <<: *app
+    image: ${STAGE_WEB_BASE:?}
+    mem_limit: 448m
+    entrypoint: ["node", "/app/node_modules/next/dist/bin/next", "start", "-H", "0.0.0.0", "-p", "3000"]
+    environment:
+      CORE_URL: http://core:8080
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_AUTH_MODE: email-cookie
+      NEXT_PUBLIC_DISABLE_STUDIO: "1"
+      NEXT_PUBLIC_PUBLIC_BEARER: "0"
+      AETHER_WEB_DIST_DIR: .next-deepaichain-release
+    volumes:
+      - ./web/.next-deepaichain-release:/app/.next-deepaichain-release:ro
+      - ./web/public:/app/public:ro
+      - ./web/next.config.mjs:/app/next.config.mjs:ro
+      - ./web/package.json:/app/package.json:ro
+  edge:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    depends_on: [web, core, mail]
+    mem_limit: 128m
+    ports: ["127.0.0.2:56443:56443"]
+    environment:
+      AETHER_V2_GATEWAY_TRUST: ${STAGE_GATEWAY:?}
+    networks: [private, ingress]
+    volumes:
+      - ./Caddyfile.stage:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile.v2-routes:/etc/caddy/Caddyfile.v2-routes:ro
+      - tls:/data
+      - config:/config
+volumes:
+  pg:
+  tls:
+  config:
+networks:
+  private:
+    internal: true
+  ingress:

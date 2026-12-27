@@ -1,0 +1,12 @@
+{
+    admin off
+    persist_config off
+    skip_install_trust
+    default_sni 127.0.0.2
+    auto_https disable_redirects
+}
+import Caddyfile.v2-routes
+https://127.0.0.2:56443 {
+    tls internal
+    import aetherhub_v2_routes core:8080 web:3000
+}

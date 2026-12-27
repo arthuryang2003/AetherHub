@@ -131,7 +131,7 @@ async function visual(browser, mock) {
   await page.evaluate('document.querySelector(".av-app-card").click()');
   await urlIs(page, '/dashboard/apps/fixture-0');
   await page.text('使用方式');
-  await page.click('应用市场');
+  await page.click('应用商店');
   await urlIs(page, '/dashboard/market');
   await page.until(`document.querySelector("input[type=search]")?.value === "示例目录" &&
     document.querySelector(".av-market-filter select")?.value === "content" &&

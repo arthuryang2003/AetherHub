@@ -1,11 +1,21 @@
-.av-assistant-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.av-assistant-card { display: grid; gap: 18px; align-content: center; min-height: 128px; color: var(--ah-text); }
-.av-assistant-card svg { color: var(--ah-accent); }
+.av-page.av-model-center { max-width: 1000px; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.av-model-center header { display: flex; align-items: center; gap: 10px; }
+.av-model-center h1 { margin-right: auto; }
+.av-model-center input[type="search"] { width: 100%; min-width: 0; padding: 10px 14px; min-height: 42px; }
+.av-model-center > section { min-width: 0; }
+.av-model-center h2 { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 10px; font-size: 18px; }
+.av-model-center small { color: var(--ah-muted); font-size: 13px; font-weight: 400; }
+.av-model-list { border: 1px solid var(--ah-line); border-radius: 14px; background: var(--ah-card); }
+.av-model-entry { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; gap: 14px; }
+.av-model-entry + .av-model-entry { border-top: 1px solid var(--ah-line); }
+.av-model-entry > div { display: grid; gap: 3px; min-width: 0; }
+.av-model-entry .av-chip-btn { flex: none; }
+.av-model-entry button svg { color: var(--ah-accent); }
+.av-assistant-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.av-card.av-assistant-card { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px; }
+.av-assistant-card svg { color: var(--ah-muted); }
+.av-assistant-card small { color: var(--ah-accent); }
 .av-assistant-card:hover { border-color: var(--ah-accent); background: var(--ah-card-hi); }
-.av-assistant-card h2 { font-size: clamp(1.1rem, 2vw, 1.45rem); }
-.av-assistant-help a { color: var(--ah-accent); text-decoration: underline; text-underline-offset: 3px; }
-.av-chat-primary-compact { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border: 1px solid var(--ah-line); border-radius: 14px; background: var(--ah-card); }
-.av-chat-primary-compact > span { display: inline-flex; align-items: center; gap: 8px; }
 
 /* Full-height flex chat layout: messages scroll independently, dock stays pinned and usable in all 4 viewports. */
 .av-chat-page {
@@ -28,6 +38,8 @@
 
 .av-chat-topbar {
   flex: 0 0 auto;
+  max-height: 42%;
+  overflow-y: auto;
   display: grid;
   gap: 6px;
 }
@@ -37,15 +49,9 @@
   align-items: center;
   gap: 8px;
 }
-.av-assistant-switcher { display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: none; }
-.av-assistant-switcher::-webkit-scrollbar { display: none; }
-.av-switcher-pill {
-  display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 3px 11px;
-  border: 1px solid var(--ah-line); border-radius: 999px; background: var(--ah-card);
-  color: var(--ah-muted); font-size: 13px; white-space: nowrap;
-}
-.av-switcher-pill:hover { color: var(--ah-text); border-color: var(--ah-line-hi); }
-.av-switcher-pill[aria-current="page"] { border-color: rgba(208, 255, 0, .5); background: rgba(208, 255, 0, .12); color: var(--ah-accent); font-weight: 600; }
+.av-chat-location { display: flex; align-items: center; gap: 8px; color: var(--ah-muted); font-size: 14px; }
+.av-chat-location a { color: var(--ah-text); font-weight: 600; }
+.av-chat-location a:hover { color: var(--ah-accent); }
 .av-chat-top-actions { display: flex; align-items: center; gap: 6px; margin-inline-start: auto; }
 .av-chip-btn {
   display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 4px 10px;
@@ -194,7 +200,9 @@
   .av-assistant-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .av-chat-page { padding-inline: 8px; }
   .av-chat-inner { gap: 6px; padding-top: 6px; }
-  .av-chat-top-row .av-back { display: none; }
+  .av-model-entry { padding: 12px; gap: 10px; }
+  .av-model-center header { flex-wrap: wrap; }
+  .av-chat-location { gap: 5px; }
   .av-chat-input-box textarea { font-size: 16px; min-height: 40px; }
   .av-chat-model-row select { font-size: 14px; }
   .av-chat-dock-foot > span:last-child { display: none; }

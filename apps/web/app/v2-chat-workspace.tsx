@@ -1,7 +1,8 @@
 'use client';
 
-import {ArrowLeft, Asterisk, Bot, Check, ChevronDown, Copy, History, MessageSquare, Plus, RefreshCw, Send, Sparkles, X} from 'lucide-react';
+import {ArrowRight, Asterisk, Bot, Check, ChevronDown, Copy, History, MessageSquare, Plus, RefreshCw, Send, Sparkles, X} from 'lucide-react';
 import Link from 'next/link';
+import {useRouter} from 'next/navigation';
 import {flushSync} from 'react-dom';
 import {useEffect, useLayoutEffect, useRef, useState, type FormEvent} from 'react';
 import {ApiError, cookieSession, minorPoints} from './api-client';
@@ -12,13 +13,13 @@ import {
   billingStatusLabels, classifyInferenceError, mergeDisplayTurns, PlatformBudgetBar, unsavedRangeSummary,
   type CachedAuthorization, type ChatAttempt, type ChatDraft, type LocalTurn, type UnwritableTurnGroup,
 } from './chat-session-shared';
-import {assistants, authorizationBindingKey, CHAT_MESSAGE_MAX_BYTES, chatBytes, chatModelChoices, contextFor, validChatMessage, validTitle, type Assistant, type ChatModelChoice} from './v2-chat-policy';
+import {assistants, authorizationBindingKey, CHAT_MESSAGE_MAX_BYTES, chatBytes, assistantForChoice, contextFor, validChatMessage, validTitle, type Assistant, type ChatModelChoice} from './v2-chat-policy';
 import {primarySummary, usePrimary} from './chat-primary';
-import {useRecentChatNavigation} from './recent-chat';
-import {useConsole} from './v2-console';
+import {ModelOptions, useChatModelCatalog, modelCost} from './chat-model-catalog';
+import {hasPrivateDraft, useRecentChatNavigation, useRememberChat} from './recent-chat';
 import {useV2Session} from './v2-session';
-import {createModelInferenceId, modelServiceApi, type ModelInferenceTurn, type ModelServiceListing, type PlatformCatalogListing} from './model-service-client';
-import {formatMinorRate, minimumPlatformChargeMinor, recommendedPlatformChargeMinor} from './model-service-policy';
+import {createModelInferenceId, modelServiceApi, type ModelInferenceTurn} from './model-service-client';
+import {minimumPlatformChargeMinor, recommendedPlatformChargeMinor} from './model-service-policy';
 import './v2-chat-workspace.css';
 
 export type {ChatDraft};
@@ -29,23 +30,70 @@ const assistantName = (id: Assistant) => assistants.find(item => item.id === id)
 const makeTempConversationId = () => `tmp_${crypto.randomUUID().replace(/-/g, '')}`;
 
 export function AssistantCenter() {
-  const {view, deviceName} = usePrimary();
-  const available = view.device?.status === 'available' && view.device.guarded;
-  return <section className="av-page">
-    <h1>GPT &amp; Gemini</h1>
-    <div className="av-chat-primary-compact">
-      <span className={available ? 'av-chat-online' : ''}><span className={`av-status-dot${available ? ' av-online' : ''}`} aria-hidden="true"/> {deviceName ? `${deviceName} · ` : ''}{primarySummary(view)}</span>
-      <Link className="av-button" href="/dashboard/devices">设备中心</Link>
-    </div>
-    <div className="av-assistant-grid">
-      {assistants.map(({id, label}) => {
-        const Icon = icons[id];
-        return <Link className="av-card av-assistant-card" key={id} href={`/dashboard/chat/${id}`}>
-          <Icon size={24} aria-hidden="true"/><h2>{label}</h2>
-        </Link>;
-      })}
-    </div>
-    <p className="av-muted av-assistant-help">支持个人 API Key（OpenAI、Google Gemini、HopsAPI，0 积分）与平台供给模型（按 Token 计费）。平台 Hops 兼容模型统一归入「通用助手」，不按别名误归入其他模型。可在 <Link href={searchModels}>模型服务</Link> 管理个人模型。</p>
+  const router = useRouter();
+  const {view} = usePrimary();
+  const {drafts} = useRecentChatNavigation();
+  const {grouped, allChoices, modelsLoaded, modelsError, refreshModels} = useChatModelCatalog();
+  const [filter, setFilter] = useState('');
+  const search = filter.trim().toLocaleLowerCase();
+  const matches = (choice: ChatModelChoice) => (choice.scope === 'personal'
+    ? [choice.modelName, choice.serviceName, choice.upstreamModel] : [choice.name])
+    .some(name => name.toLocaleLowerCase().includes(search));
+  const keyFor = (id: Assistant) => id + ':' + (view.lastBinding ?? '');
+
+  function start(choice: ChatModelChoice) {
+    const id = assistantForChoice(choice);
+    const key = keyFor(id);
+    // Never replace a draft or silently attach another model to a pending request.
+    if (hasPrivateDraft(drafts.get(key))) return;
+    drafts.set(key, {prompt: '', temporary: false, modelKey: choice.key});
+    router.push('/dashboard/chat/' + id);
+  }
+
+  return <section className="av-page av-model-center">
+    <header>
+      <h1>AI 对话</h1>
+      <button className="av-icon" type="button" aria-label="刷新模型列表" onClick={refreshModels}><RefreshCw size={16}/></button>
+      <Link className="av-button" href={searchModels}>模型设置</Link>
+    </header>
+    <p className="av-muted">选好模型再开始，发送前确认费用和授权。</p>
+    {allChoices.length > 0 && <input type="search" aria-label="搜索模型" placeholder="搜索模型或个人服务" value={filter}
+      onChange={event => setFilter(event.target.value)}/>}
+    {search && allChoices.length > 0 && !allChoices.some(matches) && <p role="status">没有找到匹配的模型。</p>}
+    {!modelsLoaded && <p role="status">正在读取模型…</p>}
+    {modelsError && <p className="av-error" role="alert">{modelsError}</p>}
+    {modelsLoaded && !modelsError && !grouped.personal.length && !grouped.platform.length &&
+      <p className="av-card">暂无可用模型。可在模型设置中添加个人模型，或稍后刷新平台目录。</p>}
+    {(['personal', 'platform'] as const).map(scope => grouped[scope].some(matches) && <section key={scope}>
+      <h2>{scope === 'personal' ? '个人模型' : '平台模型'} <small>{scope === 'personal' ? '自备 Key' : '按 Token 计费'}</small></h2>
+      <div className="av-model-list">
+        {grouped[scope].filter(matches).map(choice => {
+          const id = assistantForChoice(choice);
+          const name = choice.scope === 'personal' ? choice.modelName : choice.name;
+          const locked = hasPrivateDraft(drafts.get(keyFor(id)));
+          return <div className="av-model-entry" key={choice.key}>
+            <div><strong>{name}</strong><small>{modelCost(choice)}</small></div>
+            {locked ? <Link className="av-chip-btn" href={'/dashboard/chat/' + id}>继续原对话</Link> :
+              <button className="av-chip-btn" type="button" onClick={() => start(choice)} aria-label={'使用 ' + name + ' 开始新对话'}>
+                新对话 <ArrowRight size={14} aria-hidden="true"/>
+              </button>}
+          </div>;
+        })}
+      </div>
+    </section>)}
+    <section>
+      <h2>继续对话 <small>按历史分组打开</small></h2>
+      <div className="av-assistant-grid">
+        {assistants.map(({id, label}) => {
+          const Icon = icons[id];
+          const draft = drafts.get(keyFor(id));
+          return <Link className="av-card av-assistant-card" key={id} href={'/dashboard/chat/' + id}>
+            <Icon size={18} aria-hidden="true"/><span>{label}</span>
+            {hasPrivateDraft(draft) && <small>{draft?.pending || draft?.attempt?.unknown ? '待核对' : '草稿'}</small>}
+          </Link>;
+        })}
+      </div>
+    </section>
   </section>;
 }
 
@@ -74,17 +122,12 @@ export function ChatWorkspace({assistant}: {assistant: Assistant}) {
 function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string}) {
   const {actor} = useV2Session();
   const primary = usePrimary();
-  const {consumeChatPrompt} = useConsole();
   const {intent, consume, drafts, guard} = useRecentChatNavigation();
   const [restored] = useState(() => drafts.get(draftKey));
   const archive = useChatArchive(assistant, restored);
-  const previousDraftKey = useRef(draftKey);
-  const [listing, setListing] = useState<ModelServiceListing>();
-  const [platformCatalog, setPlatformCatalog] = useState<PlatformCatalogListing>();
-  const [modelsError, setModelsError] = useState(false);
-  const [revision, setRevision] = useState(0);
+  const {grouped, allChoices, modelsLoaded, modelsError, refreshModels} = useChatModelCatalog(assistant);
   const [modelKey, choose] = useState(() => restored?.modelKey ?? '');
-  const [prompt, setPrompt] = useState(() => restored?.prompt ?? consumeChatPrompt(assistant) ?? '');
+  const [prompt, setPrompt] = useState(restored?.prompt ?? '');
   const [consent, setConsent] = useState(false);
   const [authorization, setAuthorization] = useState<CachedAuthorization | null>(() => restored?.authorization ?? null);
   const [budgetByModel, setBudgetByModel] = useState<Record<string, number>>(() =>
@@ -105,57 +148,25 @@ function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string
   const [edit, setEdit] = useState<'rename' | 'delete' | 'new'>();
   const [title, setTitle] = useState('');
   const modelRequest = useRef<AbortController | null>(null);
-  const selectedKeyRef = useRef(modelKey);
   const composer = useRef<HTMLTextAreaElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const dialogue = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    selectedKeyRef.current = modelKey;
-  }, [modelKey]);
+  // Finish the transfer only once the full chat has mounted. The same draft cannot be sent twice.
+  useLayoutEffect(() => {
+    const home = 'workbench:' + (primary.view.lastBinding ?? '');
+    if (restored?.tempConvId && drafts.get(home)?.tempConvId === restored.tempConvId) drafts.delete(home);
+  }, [drafts, primary.view.lastBinding, restored]);
 
-  useEffect(() => {
-    const staged = consumeChatPrompt(assistant);
-    if (staged) {
-      setPrompt(current => current || staged);
-      composer.current?.focus();
-    }
-  }, [assistant, consumeChatPrompt]);
-
-  useEffect(() => {
-    const op = new AbortController();
-    setModelsError(false);
-    void Promise.allSettled([
-      modelServiceApi.list('personal', op.signal),
-      modelServiceApi.platformCatalog(op.signal),
-    ]).then(([personalResult, platformResult]) => {
-      if (op.signal.aborted) return;
-      let anyOk = false;
-      const nextPersonal: ModelServiceListing = personalResult.status === 'fulfilled'
-        ? (anyOk = true, personalResult.value)
-        : {available: false, transport_available: false, inference_available: false, platform_manage_available: false, items: []};
-      const nextPlatform: PlatformCatalogListing = platformResult.status === 'fulfilled'
-        ? (anyOk = true, platformResult.value)
-        : {available: false, items: []};
-      setListing(nextPersonal);
-      setPlatformCatalog(nextPlatform);
-      if (!anyOk) setModelsError(true);
-      const nextGrouped = chatModelChoices(nextPersonal, nextPlatform, assistant);
-      const nextAll: ChatModelChoice[] = [...nextGrouped.personal, ...nextGrouped.platform];
-      const currentKey = selectedKeyRef.current;
-      if (currentKey && !nextAll.some(item => item.key === currentKey)) {
-        choose('');
-        setConsent(false);
-        setAuthorization(null);
-        setModelNotice('模型列表已刷新，原所选模型配置或价格版本已更新，请重新选择并确认。当前对话与草稿已保留。');
-      }
-    });
-    return () => op.abort();
-  }, [revision, actor, assistant]);
   useEffect(() => () => modelRequest.current?.abort(), []);
+  useEffect(() => {
+    if (!modelsLoaded || !modelKey || allChoices.some(item => item.key === modelKey)) return;
+    choose('');
+    setConsent(false);
+    setAuthorization(null);
+    setModelNotice('原模型已不可用或价格已变，请重新选择。当前对话与草稿已保留。');
+  }, [allChoices, modelsLoaded, modelKey]);
 
-  const grouped = chatModelChoices(listing, platformCatalog, assistant);
-  const allChoices: ChatModelChoice[] = [...grouped.personal, ...grouped.platform];
   const selectedChoice = allChoices.find(item => item.key === modelKey);
   const detail = archive.detail;
   const available = !!archive.node && !archive.relayDown;
@@ -196,27 +207,10 @@ function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string
     return true;
   });
 
-  useLayoutEffect(() => {
-    if (previousDraftKey.current !== draftKey) {
-      drafts.delete(previousDraftKey.current);
-      previousDraftKey.current = draftKey;
-    }
-    if (hasPrivateChanges) {
-      drafts.set(draftKey, {
-        prompt,
-        temporary,
-        local,
-        unwritable: unwritable.length ? unwritable : undefined,
-        attempt: attempt?.unknown ? attempt : undefined,
-        pending: archive.pending,
-        selected: archive.selected,
-        modelKey: modelKey || undefined,
-        tempConvId,
-        authorization: validAuth,
-        budgetMinor: maxChargeMinor || undefined,
-      });
-    } else drafts.delete(draftKey);
-  }, [archive.pending, archive.selected, attempt, draftKey, drafts, hasPrivateChanges, local, maxChargeMinor, modelKey, prompt, tempConvId, temporary, unwritable, validAuth]);
+  useRememberChat(draftKey, {
+    prompt, temporary, local, unwritable, attempt, pending: archive.pending, selected: archive.selected,
+    modelKey, tempConvId, budgetMinor: budgetByModel[modelKey],
+  });
   useLayoutEffect(() => {
     const check = () => blocksJump || !!modelRequest.current;
     guard.current = check;
@@ -245,12 +239,11 @@ function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string
 
   // Reset consent/authorization whenever session, binding, scope, model, revision, price, or budget cap changes
   // (wait until model catalogs load so handoff authorization is preserved across the initial loading frame).
-  const catalogsReady = listing !== undefined && platformCatalog !== undefined;
   useEffect(() => {
     setConsent(false);
-    if (!catalogsReady) return;
+    if (!modelsLoaded) return;
     setAuthorization(current => current && current.bindingKey === currentBindingKey ? current : null);
-  }, [currentBindingKey, archive.node, available, temporary, catalogsReady]);
+  }, [currentBindingKey, archive.node, available, temporary, modelsLoaded]);
 
   useEffect(() => {
     if (mergedDisplay.length && transcript.current) {
@@ -485,7 +478,6 @@ function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string
   }
 
   const primaryOnline = primary.view.device?.status === 'available' && primary.view.device.guarded;
-  const modelsLoaded = listing !== undefined && platformCatalog !== undefined;
   const hasAnyModels = allChoices.length > 0;
   const unsavedNotice = unsavedRangeSummary(unwritable, archive.pending, shownLocal.length, temporary);
 
@@ -493,16 +485,11 @@ function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string
     <div className="av-chat-inner">
       <header className="av-chat-topbar">
         <div className="av-chat-top-row">
-          <Link className="av-back" href="/dashboard"><ArrowLeft size={16}/>工作台</Link>
-          <nav className="av-assistant-switcher" aria-label="切换模型">
-            {assistants.map(item => {
-              const Icon = icons[item.id];
-              return <Link key={item.id} href={`/dashboard/chat/${item.id}`}
-                aria-current={item.id === assistant ? 'page' : undefined} className="av-switcher-pill">
-                <Icon size={14} aria-hidden="true"/> {item.label}
-              </Link>;
-            })}
-          </nav>
+          <div className="av-chat-location">
+            <Link href="/dashboard/chat">AI 对话</Link>
+            <span aria-hidden="true">/</span>
+            <span>{assistantName(assistant)}</span>
+          </div>
           <div className="av-chat-top-actions">
             <button type="button" className="av-chip-btn" disabled={sending || archive.busy}
               onClick={() => hasPrivateChanges ? setEdit('new') : newChat()}><Plus size={14}/> 新对话</button>
@@ -518,7 +505,12 @@ function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string
             <ChevronDown size={14} aria-hidden="true"/>
           </button>
           {!available && !temporary && !confirmTemp && <button type="button" className="av-chip-btn av-chip-accent" disabled={sending || !!archive.pending}
-            onClick={() => setConfirmTemp(true)}>开启临时聊天</button>}
+            onClick={() => {
+              setPrimaryExpanded(false);
+              setHistoryOpen(false);
+              setConfirmTemp(true);
+              transcript.current?.scrollTo({top: 0});
+            }}>开启临时聊天</button>}
           {available && !temporary && detail && <span className="av-chat-thread-title" title={detail.title}>{detail.title}</span>}
         </div>
 
@@ -558,7 +550,7 @@ function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string
 
       <div className="av-chat-transcript" tabIndex={-1} aria-label="对话消息" ref={transcript}>
         {confirmTemp && !temporary && <div className="av-chat-warning">
-          <p>开启临时聊天后，对话仅保留在当前页面，关闭页面会清除；主电脑恢复后可手动保存。</p>
+          <p>临时对话只保留在当前工作台，刷新或关闭页面后清除。主电脑恢复后可以手动保存。</p>
           <div className="av-chat-actions">
             <button type="button" className="av-chip-btn" onClick={() => setConfirmTemp(false)}>取消</button>
             <button type="button" className="av-button av-primary av-btn-sm" onClick={() => {setTemporary(true); setConfirmTemp(false); composer.current?.focus();}}>确认开启临时聊天</button>
@@ -647,23 +639,14 @@ function ChatPage({assistant, draftKey}: {assistant: Assistant; draftKey: string
         <div className="av-chat-model-row">
           <select aria-label="选择模型" value={modelKey} onChange={event => selectModel(event.target.value)}
             disabled={!hasAnyModels || sending || !!attempt?.unknown}>
-            <option value="">{!modelsLoaded ? '正在读取模型…' : hasAnyModels ? '请选择模型（不自动选择收费模型）' : '暂无可用模型'}</option>
-            {grouped.personal.length > 0 && <optgroup label="我的模型（个人 Key · 0 积分）">
-              {grouped.personal.map(item => <option key={item.key} value={item.key}>
-                {item.modelName} · {item.serviceName}（个人 Key · 0 积分）
-              </option>)}
-            </optgroup>}
-            {grouped.platform.length > 0 && <optgroup label="平台模型（按 Token 积分计费）">
-              {grouped.platform.map(item => <option key={item.key} value={item.key}>
-                {item.name}（输入 {formatMinorRate(item.pricing.input_minor_per_1k)} · 输出 {formatMinorRate(item.pricing.output_minor_per_1k)}）
-              </option>)}
-            </optgroup>}
+            <option value="">{!modelsLoaded ? '正在读取模型…' : hasAnyModels ? '选择当前分组的模型' : '此分组暂无模型'}</option>
+            <ModelOptions grouped={grouped}/>
           </select>
-          <button type="button" className="av-chip-btn" disabled={sending} onClick={() => setRevision(v => v + 1)} aria-label="刷新模型列表"><RefreshCw size={14}/></button>
-          <Link className="av-chip-btn" href={searchModels} target="_blank" rel="noopener">配置个人 Key</Link>
+          <button type="button" className="av-chip-btn" disabled={sending} onClick={refreshModels} aria-label="刷新模型列表"><RefreshCw size={14}/></button>
+          <Link className="av-chip-btn" href="/dashboard/chat">全部模型</Link>
         </div>
 
-        {modelsError && <p className="av-error av-chat-mini" role="alert">无法读取模型列表，请刷新重试。</p>}
+        {modelsError && <p className="av-error av-chat-mini" role="alert">{modelsError}</p>}
 
         {selectedChoice && <PlatformBudgetBar
           choice={selectedChoice}

@@ -13,12 +13,12 @@ import {useV2Session} from './v2-session';
 
 const scenes = [
   {
-    label: 'GPT / Gemini', icon: MessageSquare, prompt: '对比 GPT 与 Gemini 的适用场景，并帮我拆解本周新品上线清单。',
+    label: 'AI 对话', icon: MessageSquare, prompt: '帮我拆解本周新品上线清单，标出关键的验收节点。',
     steps: ['选择个人模型或平台供给', '保留多轮对话与代码渲染', '按需保存至主电脑本地历史'],
     heading: '新品上线拆解（示例）',
     lines: ['周一 · 确认商品核心卖点与目标人群', '周三 · 完成详情页文案、CSV 价格核对与检索校验', '周五 · 灰度上线并整理首日反馈'],
-    href: '/dashboard/chat/gpt',
-    cta: '打开 GPT / Gemini',
+    href: '/dashboard/chat',
+    cta: '打开 AI 对话',
   },
   {
     label: '普通 CPU 应用', icon: FileText, prompt: '为一款 500 mL 户外水杯写一段上架文案，重点突出单手开盖与便携。',
@@ -42,10 +42,10 @@ const pillars = [
   {
     icon: Sparkles,
     eyebrow: '01 / AI CHAT',
-    title: '自主选择 GPT 与 Gemini',
+    title: '自由选择对话模型',
     desc: '支持绑定个人 API Key 与多轮上下文对话，支持 Markdown 代码高亮与一键复制；未安装客户端时也可直接开启浏览器临时对话。',
-    href: '/dashboard/chat/gpt',
-    cta: '打开 GPT / Gemini',
+    href: '/dashboard/chat',
+    cta: '打开 AI 对话',
   },
   {
     icon: Cpu,
@@ -53,7 +53,7 @@ const pillars = [
     title: '开箱即用的普通 CPU 应用',
     desc: '内置商品文案、CSV 数据洞察、知识检索摘要等常用工具，不依赖显卡或外部模型 Key，提交即可在工作台核对并复用历史输入。',
     href: '/dashboard/market',
-    cta: '浏览应用市场',
+    cta: '浏览应用商店',
   },
   {
     icon: HardDrive,
@@ -70,7 +70,7 @@ const workflows = [
     badge: '工作流示例 A · 平台与个人模型',
     title: '从一句话需求到多轮 AI 对话与文案交付',
     input: '用户输入：给 500 mL 户外水杯整理三个差异化卖点，并生成一份上架检查清单。',
-    process: '在统一工作台直接进入 GPT / Gemini 对话，或按需调用商品文案 / CSV 分析模板。',
+    process: '在统一工作台直接进入 AI 对话，或按需调用商品文案 / CSV 分析模板。',
     output: '获得可复制的 Markdown 交付物与可追溯运行记录；个人模型不扣除平台积分。',
     href: '/dashboard',
     cta: '进入工作台',
@@ -89,7 +89,7 @@ const workflows = [
 const faqs = [
   {
     q: '没有独立显卡或 CUDA 环境也能使用 AetherHub 吗？',
-    a: '可以。GPT / Gemini 对话、商品文案、CSV 分析、知识检索以及本机 CPU 文本摘要均不依赖 CUDA 或独立显卡。',
+    a: '可以。AI 对话、商品文案、CSV 分析、知识检索以及本机 CPU 文本摘要均不依赖 CUDA 或独立显卡。',
   },
   {
     q: '未安装本地客户端时能正常登录和对话吗？',
@@ -135,8 +135,8 @@ function SiteHeader({returnHere = false}: {returnHere?: boolean}) {
   return <header className={`av-site-header${scrolled ? ' av-solid' : ''}`}><div>
     <Brand/>
     <nav aria-label="官网导航">
-      <Link href="/dashboard/market">应用市场</Link>
-      <Link href="/dashboard/chat/gpt">GPT · Gemini</Link>
+      <Link href="/dashboard/market">应用商店</Link>
+      <Link href="/dashboard/chat">AI 对话</Link>
       <Link href="/download">客户端</Link>
       <Link href="/dashboard/models">模型服务</Link>
       <Link href={session ? '/download#device-help' : '/#faq'}>帮助</Link>
@@ -161,11 +161,11 @@ function Landing() {
         <Aurora active={motion}/>
         <p className="av-eyebrow">AGENT WORKSPACE &amp; LOCAL NODES</p>
         <h1 id="av-hero-title">一台电脑，<br/><span>一支 AI 团队。</span></h1>
-        <p className="av-tagline">在浏览器直接与 GPT、Gemini 对话，运行普通 CPU 应用，并用自己的电脑扩展本地执行与历史留存。</p>
+        <p className="av-tagline">在浏览器中选用个人或平台模型对话，运行普通 CPU 应用，并用自己的电脑扩展本地执行与历史留存。</p>
         <div className="av-actions av-hero-actions">
           {session ? <Link className="av-button av-primary" href="/dashboard">进入工作台 <ArrowRight size={17}/></Link> :
             <button className="av-button av-primary" onClick={() => signIn()}>开始第一个任务 <ArrowRight size={17}/></button>}
-          <Link className="av-button" href="/dashboard/market">浏览应用市场</Link>
+          <Link className="av-button" href="/dashboard/market">浏览应用商店</Link>
         </div>
         <Link href="/download" className="av-connect"><Download size={16}/> 连接我的电脑 <ArrowRight size={14}/></Link>
         <SceneDemo motion={motion}/>
@@ -261,7 +261,7 @@ function Landing() {
           <div className="av-actions av-hero-actions">
             {session ? <Link className="av-button av-primary" href="/dashboard">进入控制台 <ArrowRight size={17}/></Link> :
               <button className="av-button av-primary" onClick={() => signIn()}>开始第一个任务 <ArrowRight size={17}/></button>}
-            <Link className="av-button" href="/dashboard/market">浏览应用市场</Link>
+            <Link className="av-button" href="/dashboard/market">浏览应用商店</Link>
             <Link className="av-button" href="/download">连接我的电脑</Link>
           </div>
         </div>
@@ -272,8 +272,8 @@ function Landing() {
       <p className="av-muted">AetherHub 2.0 · 统一 AI 对话、普通 CPU 应用与本机节点工作台</p>
       <nav aria-label="页脚链接">
         <Link href="/dashboard">工作台</Link>
-        <Link href="/dashboard/chat/gpt">GPT · Gemini</Link>
-        <Link href="/dashboard/market">应用市场</Link>
+        <Link href="/dashboard/chat">AI 对话</Link>
+        <Link href="/dashboard/market">应用商店</Link>
         <Link href="/download">客户端下载</Link>
       </nav>
     </div></footer>

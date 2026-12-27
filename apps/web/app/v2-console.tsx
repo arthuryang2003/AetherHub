@@ -1,25 +1,23 @@
 'use client';
 
-import {Bot, Boxes, ChevronDown, ChevronLeft, ChevronRight, Clock3, LayoutGrid, Menu, Monitor, Plus, Settings2, Sparkles, UserRound, Wallet, X} from 'lucide-react';
+import {Boxes, ChevronDown, ChevronLeft, ChevronRight, Clock3, Menu, MessageSquare, Monitor, PanelsTopLeft, Plus, Settings2, Store, UserRound, Wallet, X} from 'lucide-react';
 import Link from 'next/link';
 import {usePathname} from 'next/navigation';
-import {createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode} from 'react';
+import {createContext, useContext, useEffect, useId, useRef, useState, type ReactNode} from 'react';
 import {cookieSession, displayPoints, type Run} from './api-client';
 import type {AppSessionView} from './app-session-client';
 import {nodeApi, type PairedNode} from './node-client';
 import {PrimaryContext, primarySummary, usePrimaryController} from './chat-primary';
 import {RecentChatNavigation, RecentChats} from './recent-chat';
 import {Brand} from './v2-home';
-import {recentStatus, releaseStatus, useRecentActivity} from './v2-data';
+import {activeTask, recentStatus, releaseStatus, useRecentActivity} from './v2-data';
 import {useV2Session} from './v2-session';
-import type {Assistant} from './v2-chat-policy';
 import {taskAppName} from './v2-workflow-policy';
 import type {Draft} from './workbench';
 
 const navigation = [
   {path: '/dashboard', label: '新任务', icon: Plus},
-  {path: '/dashboard/chat/gpt', label: 'GPT', icon: Bot},
-  {path: '/dashboard/chat/gemini', label: 'Gemini', icon: Sparkles},
+  {path: '/dashboard/chat', label: 'AI 对话', icon: MessageSquare},
   {path: '/dashboard/my-apps', label: '我的应用', icon: Boxes},
   {path: '/dashboard/runs', label: '运行记录', icon: Clock3},
 ];
@@ -39,20 +37,17 @@ export type TemplateAttempt = {
 };
 
 function useConsoleData() {
-  const [query, setQuery] = useState('');
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [attempts, setAttempts] = useState<Record<string, TemplateAttempt>>({});
   const [revision, setRevision] = useState(0);
   const [deviceItems, reportDevices] = useState<PairedNode[] | null>();
   const [gpuReadsDevices, setGpuReadsDevices] = useState(false);
-  const pendingChatRef = useRef<{assistant: Assistant; prompt: string} | null>(null);
   const records = useRef<AppSessionView[]>([]);
   const operations = useRef(new Map<string, AbortController>());
   useEffect(() => {
     const abort = () => {
       for (const operation of operations.current.values()) operation.abort();
       operations.current.clear();
-      pendingChatRef.current = null;
     };
     const actor = cookieSession.actor();
     const stopWatching = cookieSession.subscribe(() => {
@@ -60,18 +55,8 @@ function useConsoleData() {
     });
     return () => {stopWatching(); abort();};
   }, []);
-  const stageChatPrompt = useCallback((assistant: Assistant, prompt: string) => {
-    pendingChatRef.current = {assistant, prompt};
-  }, []);
-  const consumeChatPrompt = useCallback((assistant: Assistant) => {
-    const staged = pendingChatRef.current;
-    if (!staged || staged.assistant !== assistant) return undefined;
-    pendingChatRef.current = null;
-    return staged.prompt;
-  }, []);
   return {
-    query, setQuery, drafts, records, attempts, operations, revision, deviceItems, reportDevices, gpuReadsDevices, setGpuReadsDevices,
-    stageChatPrompt, consumeChatPrompt,
+    drafts, records, attempts, operations, revision, deviceItems, reportDevices, gpuReadsDevices, setGpuReadsDevices,
     putDraft: (id: string, draft: Draft | ((current: Draft | undefined) => Draft)) => setDrafts(values =>
       ({...values, [id]: typeof draft === 'function' ? draft(values[id]) : draft})),
     putAttempt: (id: string, attempt: TemplateAttempt) => setAttempts(values => ({...values, [id]: attempt})),
@@ -113,6 +98,11 @@ function ActorConsole({children, compact, toggle}: {children: ReactNode; compact
   const scroll = useRef(0);
   const [mobile, setMobile] = useState(false);
   const [desktopNav, setDesktopNav] = useState(false);
+  const inStore = pathname === '/dashboard/market' || pathname.startsWith('/dashboard/apps/');
+  const [workspacePath, setWorkspacePath] = useState('/dashboard');
+  useEffect(() => {
+    if (!inStore) setWorkspacePath(pathname);
+  }, [inStore, pathname]);
   const inSettings = settingsNav.some(item => pathname === item.path || pathname.startsWith(`${item.path}/`));
   const [settingsOpen, setSettingsOpen] = useState(inSettings);
   const settingsPanelId = useId();
@@ -166,7 +156,6 @@ function ActorConsole({children, compact, toggle}: {children: ReactNode; compact
     const prefix = match ?? path;
     const current = pathname === path || (prefix !== '/dashboard' && (pathname === prefix || pathname.startsWith(`${prefix}/`)));
     return <Link key={path} href={path} className="av-nav-link" aria-current={current ? 'page' : undefined}
-      scroll={path === '/dashboard/market' ? false : undefined}
       onClick={() => setMobile(false)} aria-label={label} title={label}><Icon size={18} aria-hidden="true"/><span>{label}</span></Link>;
   });
   const devices = deviceItems?.filter(item => ['online', 'offline', 'paused'].includes(item?.status?.toLowerCase()));
@@ -185,6 +174,7 @@ function ActorConsole({children, compact, toggle}: {children: ReactNode; compact
     return true;
   });
 
+  const activeCount = recentTasks.filter(activeTask).length;
   const nav = (mobileNav = false) => <>
     <div className="av-sidebar-head">
       <Brand/>
@@ -204,24 +194,20 @@ function ActorConsole({children, compact, toggle}: {children: ReactNode; compact
       {((mobileNav && mobile) || (!mobileNav && desktopNav && !compact)) &&
         <RecentChats key={pathname} onNavigate={() => setMobile(false)}/>}
       <section aria-label="最近任务">
-        <h2>最近任务</h2>
+        <h2>最近任务{activeCount > 0 && <small className="av-task-live"> · {activeCount} 项更新中</small>}</h2>
         {recent.pending && <p role="status">正在读取…</p>}
         {recent.error && <button type="button" onClick={recent.reload}>重新读取</button>}
         {recent.data && recentTasks.length === 0 && <p>还没有任务</p>}
         {recentTasks.map(item => <Link key={item.kind + item.id} href={item.kind === 'run'
           ? `/dashboard/runs/${encodeURIComponent(item.id)}` : `/dashboard/runs#${encodeURIComponent(item.id)}`} onClick={() => setMobile(false)}>
           <span>{item.title ?? taskAppName(item.app_id)}</span>
-          <small>{item.kind === 'device_session' ? releaseStatus(item) : recentStatus(item)}</small>
+          <small className={activeTask(item) ? 'av-task-live' : undefined}>{recentStatus(item)}
+            {item.kind === 'device_session' && <> · {releaseStatus(item)}</>}</small>
         </Link>)}
       </section>
     </div>}
-    <nav className="av-nav av-nav-footer" aria-label="应用与账户">
-      <Link href="/dashboard/market" className="av-nav-link" aria-current={pathname === '/dashboard/market' ? 'page' : undefined}
-        scroll={false} onClick={() => setMobile(false)} aria-label="应用市场" title="应用市场">
-        <LayoutGrid size={18} aria-hidden="true"/><span>应用市场</span>
-      </Link>
-      {compact && !mobileNav ? <Link href="/dashboard/account" className="av-nav-link" aria-current={inSettings ? 'page' : undefined}
-        aria-label="设置与账户" title="设置与账户"><Settings2 size={18} aria-hidden="true"/><span>设置与账户</span></Link> : <>
+    <nav className="av-nav av-nav-footer" aria-label="设置与账户">
+      {compact && !mobileNav ? links(settingsNav) : <>
         <button type="button" className="av-nav-link av-settings-toggle" aria-expanded={settingsOpen} aria-controls={settingsPanelId}
           onClick={() => setSettingsOpen(open => !open)}>
           <Settings2 size={18} aria-hidden="true"/><span>设置与账户</span><ChevronDown size={15} aria-hidden="true"/>
@@ -240,8 +226,15 @@ function ActorConsole({children, compact, toggle}: {children: ReactNode; compact
     <div className="av-main">
       <header className="av-top">
         <button className="av-icon av-menu" aria-label="打开导航" aria-expanded={mobile} onClick={() => setMobile(true)}><Menu size={22}/></button>
-        <Link className="av-mobile-brand" href="/">AetherHub</Link>
-        {session ? <Link className="av-button" href="/dashboard/wallet"><Wallet size={16}/> {displayPoints(session.available_points, session.precision?.available_minor)}</Link> :
+        <nav className="av-spaces" aria-label="主导航">
+          <Link href={inStore ? workspacePath : '/dashboard'} aria-current={!inStore ? 'page' : undefined}>
+            <PanelsTopLeft size={17} aria-hidden="true"/>工作台
+          </Link>
+          <Link href="/dashboard/market" aria-current={inStore ? 'page' : undefined} scroll={false}>
+            <Store size={17} aria-hidden="true"/>应用商店
+          </Link>
+        </nav>
+        {session ? <Link className="av-button" href="/dashboard/wallet"><Wallet size={16}/><span>{displayPoints(session.available_points, session.precision?.available_minor)}</span></Link> :
           phase === 'restoring' ? <span className="av-muted av-restoring" role="status">恢复会话…</span> :
           phase === 'unavailable' ? <button className="av-button" onClick={() => void cookieSession.restore()}>重试恢复登录</button> :
           <button className="av-button" onClick={() => signIn(() => {})}>登录</button>}
