@@ -1,6 +1,6 @@
-# AetherHub 2.0 服务器隔离验收
+# AetherHub 2.0 服务器部署与隔离验收
 
-这个 Compose 项目只监听服务器的 `127.0.0.2:56443`。使用独立 PostgreSQL 卷、内部 CA、只收 `@example.test` 的 Mailpit。测试邮箱不向外转发。禁用 GPU、真实模型推理及平台模型扣费。切勿把这套网关、邮件、账号或数据库转接公网。
+默认的隔离 Compose 项目只监听服务器的 `127.0.0.2:56443`。使用独立 PostgreSQL 卷、内部 CA、只收 `@example.test` 的 Mailpit。测试邮箱不向外转发。禁用 GPU、真实模型推理及平台模型扣费。切勿把这套网关、邮件、账号或数据库转接公网。独立域名服务器使用下方的[生产发布](#生产发布)流程。
 
 ## 构建
 
@@ -37,4 +37,11 @@ curl --noproxy '*' --cacert ses.crt --connect-to 127.0.0.2:56443:127.0.0.2:57443
 
 ## 生产发布
 
-公网仅使用 `https://deepaichain.net` 和 `tencent-ses`。准备独立生产数据库、备份、密钥、已获批的节点安装包、发布审批摘要与运维邮箱。核实域名接入条件和原站回退方案后，在现有入口评审合并 [域名路由](../Caddyfile.v2) 和 [公共规则](../Caddyfile.v2-routes)，避免抢占已有 80 或 443 监听。外网验收必须从真实收信开始，直到浏览器显示同一节点的任务回执。
+域名包面向一台新的 Linux amd64 主机，入口固定为 `https://deepaichain.net`，使用 `tencent-ses`。主机需具备 Docker Compose v2 和 Python 3.10+。使用前核实域名接入资格、服务器和出站网络、DNS 回退值、独立凭据备份和数据库恢复路径。已有网关的主机须另行评审 [域名路由](../Caddyfile.v2) 和 [公共规则](../Caddyfile.v2-routes)，避免抢占监听端口。
+
+1. 完成构建步骤 1、2，省略 Mailpit。运行 `python3 deploy/v2/package-stage.py --domain`。核验 `.aether/v2-domain.tar.gz` 的 SHA-256 后，在新主机专用空目录解压。检查 Docker 项目 `aetherhub-domain` 和对应数据卷均未被占用。不要加载旧主机的数据库、测试 CA、`.env` 或测试账号。
+2. 由凭据管理工具通过受保护的标准输入向 `sudo -n python3 -I -B init-domain.py` 传递一个 JSON 对象。四个字段都为字符串，`operator` 是管理员邮箱，`template` 是已批准模板编号，`ses_id` 和 `ses_key` 是仅可发信的专用凭据。不要把明文对象写入文件、命令行或日志。首次生成的 `.env` 与 `private` 只在主机受控存储并独立备份。切勿重新初始化存量部署。
+3. 运行 `sudo docker compose -f compose.domain.yaml --profile public config --quiet`。用 `sudo docker compose -f compose.domain.yaml up --build -d` 启动数据库及应用，默认不启动网关。Web 和 Assist 的构建分别从锁定依赖和指定版本的需求文件安装软件。核对构建来源、镜像摘要、数据库迁移和应用状态。此时不应有任何本项目的主机端口映射。
+4. 域名与证书签发条件就绪后，在授权的发布窗口切换解析，核对 A、AAAA 与入口地址，使用 `sudo docker compose -f compose.domain.yaml --profile public up -d` 在专用主机启用 80、443。验证公网证书、首页、工作台和能力接口，检查匿名会话拒绝。管理员真实收信后创建邀请，使用另一个邮箱从浏览器新注册并核对积分。原隔离环境的邀请和登录状态不会迁移。
+5. 域名包默认关闭模型推理、平台模型计费和 GPU，没有挂载公开下载目录。按[节点发布说明](../../apps/node/README.windows-base-release.md)单独完成最终条款、签名、审批和分发配置，再从新站点下载、配对，验收同一设备的本机任务回执。不可用测试 CLI 或旧站点安装包替代。
+6. 首次切换如需回退，用 `sudo docker compose -f compose.domain.yaml --profile public stop edge` 暂停新入口，恢复原 DNS 记录并复核旧站。保留新项目的数据卷和凭据。在已有用户写入时先完成数据核对，再决定兼容回滚或前向修复。

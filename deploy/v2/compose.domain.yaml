@@ -1,0 +1,110 @@
+# Standalone deployment for a new host. No published ports without --profile public.
+name: aetherhub-domain
+x-app: &app
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+  networks: [private]
+  mem_limit: 384m
+
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aetherhub_v2
+      POSTGRES_PASSWORD: ${DOMAIN_DB:?}
+    volumes: ["pg:/var/lib/postgresql/data"]
+    networks: [private]
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d aetherhub_v2"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  assist:
+    <<: *app
+    build: ./assist
+    environment:
+      RUNTIME_SECRET: ${DOMAIN_RUNTIME:?}
+      PYTHONDONTWRITEBYTECODE: "1"
+  core:
+    <<: *app
+    image: alpine:3.22
+    user: "65532:65532"
+    entrypoint: ["/api"]
+    depends_on:
+      db: {condition: service_healthy}
+      assist: {condition: service_started}
+    networks: [private, outbound]
+    volumes: ["./bin/api:/api:ro", "./private/keys:/keys:ro"]
+    environment:
+      DATABASE_URL: postgres://postgres:${DOMAIN_DB:?}@db:5432/aetherhub_v2?sslmode=disable
+      RUNTIME_SECRET: ${DOMAIN_RUNTIME:?}
+      ASSIST_URL: http://assist:8100
+      STUDIO_URL: http://127.0.0.1:3001
+      CORE_ADDR: 0.0.0.0:8080
+      PLATFORM_ORIGIN: https://deepaichain.net
+      GIN_MODE: release
+      CORE_MODE: private
+      CORE_AUTH_MODE: email-cookie
+      CORE_INLINE_WORKER: "true"
+      CORE_PUBLIC_REGISTRATION: "1"
+      CORE_ACCOUNTS_FILE: /keys/accounts.json
+      CORE_EMAIL_DELIVERY: tencent-ses
+      CORE_EMAIL_GATEWAY_TRUST_FILE: /keys/gateway
+      CORE_EMAIL_CODE_KEY_FILE: /keys/email-code
+      CORE_EMAIL_SES_REGION: ap-hongkong
+      CORE_EMAIL_SES_TEMPLATE_ID: ${DOMAIN_TEMPLATE:?}
+      CORE_EMAIL_SES_SECRET_ID_FILE: /keys/ses-id
+      CORE_EMAIL_SES_SECRET_KEY_FILE: /keys/ses-key
+      CORE_EMAIL_OPERATOR_USERNAME: site-operator
+      CORE_EMAIL_OPERATOR_ADDRESS: ${DOMAIN_OPERATOR:?}
+      CORE_WALLET_OWNER_USERNAME: site-operator
+      CORE_NODE_OPERATOR_USERNAME: site-operator
+      CORE_NODE_ENABLED: "1"
+      CORE_NODE_GPU_ENABLED: "0"
+      CORE_MODEL_SERVICES_ENABLED: "1"
+      CORE_MODEL_SERVICE_MASTER_KEY_FILE: /keys/model
+      CORE_MODEL_SERVICES_TRANSPORT_ENABLED: "0"
+      CORE_MODEL_SERVICES_INFERENCE_ENABLED: "0"
+      CORE_PLATFORM_MODEL_BILLING_ENABLED: "0"
+  web:
+    <<: *app
+    build: ./web
+    mem_limit: 640m
+    environment:
+      CORE_URL: http://core:8080
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_AUTH_MODE: email-cookie
+      NEXT_PUBLIC_DISABLE_STUDIO: "1"
+      NEXT_PUBLIC_PUBLIC_BEARER: "0"
+      AETHER_WEB_DIST_DIR: .next-deepaichain-release
+  edge:
+    profiles: [public]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    depends_on: [web, core]
+    mem_limit: 192m
+    ports: ["80:80", "443:443"]
+    environment:
+      AETHER_V2_GATEWAY_TRUST: ${DOMAIN_GATEWAY:?}
+    networks: [private, ingress]
+    volumes:
+      - ./Caddyfile.v2:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile.v2-routes:/etc/caddy/Caddyfile.v2-routes:ro
+      - tls:/data
+      - config:/config
+volumes:
+  pg:
+  tls:
+  config:
+networks:
+  private: {internal: true}
+  outbound: {}
+  ingress: {}

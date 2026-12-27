@@ -1,4 +1,5 @@
-"""Package allowlisted Linux artifacts for isolated staging environments."""
+"""Package allowlisted Linux artifacts for staging or a separate domain host."""
+import argparse
 from pathlib import Path
 import tarfile
 
@@ -8,10 +9,11 @@ DEPLOY = ROOT / "deploy"
 DIST = WEB / ".next-deepaichain-release"
 
 
-def package():
+def package(domain=False):
     if not (DIST / "BUILD_ID").is_file():
         raise SystemExit("Build the release Web bundle first")
-    with tarfile.open(ROOT / ".aether/v2-package.tar.gz", "w:gz", compresslevel=4) as tar:
+    output = "v2-domain.tar.gz" if domain else "v2-package.tar.gz"
+    with tarfile.open(ROOT / ".aether" / output, "w:gz", compresslevel=4) as tar:
         def add(path, name, mode=0o644):
             if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(ROOT):
                 raise SystemExit(f"Missing or unsafe input {path}")
@@ -20,7 +22,7 @@ def package():
             with path.open("rb") as source:
                 tar.addfile(item, source)
 
-        for exe in ("api", "aetherhash", "mailpit"):
+        for exe in ("api", "aetherhash") if domain else ("api", "aetherhash", "mailpit"):
             add(ROOT / ".aether/server-bin" / exe, "bin/" + exe, 0o755)
         for name in ("app", "k1kn", "logic", "upstream", "workflows"):
             add(ROOT / f"services/agents/{name}.py", f"assist/{name}.py")
@@ -33,10 +35,20 @@ def package():
             if path.is_file() and path.suffix not in {".map", ".tsbuildinfo"} and not path.name.startswith("trace"):
                 add(path, "web/" + path.relative_to(WEB).as_posix())
         add(DEPLOY / "Caddyfile.v2-routes", "Caddyfile.v2-routes")
+        if domain:
+            add(DEPLOY / "Caddyfile.v2", "Caddyfile.v2")
+            add(ROOT / "services/agents/requirements.txt", "assist/requirements.txt")
+            add(DEPLOY / "v2/Dockerfile.assist", "assist/Dockerfile")
+            add(DEPLOY / "v2/Dockerfile.web", "web/Dockerfile")
+            for filename in ("compose.domain.yaml", "init-domain.py"):
+                add(DEPLOY / "v2" / filename, filename)
+            return
         for filename in ("Caddyfile.stage", "compose.stage.yaml", "compose.ses.yaml",
                          "init-stage.py", "verify-stage.py"):
             add(DEPLOY / "v2" / filename, filename)
 
 
 if __name__ == "__main__":
-    package()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--domain", action="store_true", help="omit stage assets and produce v2-domain.tar.gz")
+    package(domain=parser.parse_args().domain)

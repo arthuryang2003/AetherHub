@@ -2,7 +2,7 @@
 
 **文档入口：** [开发规范](AGENTS.md) · [产品定义](PROJECT.md) · [系统架构](ARCHITECTURE.md) · [当前进度](PROGRESS.md) · [文档索引](docs/README.md)
 
-服务器端复测见 [2.0 隔离验收](deploy/v2/README.md)。本地模拟收信和腾讯云真实邮件联调使用两个独立的部署项目。客户端分发和公网切换需单独核验。
+服务器端复测见 [2.0 隔离验收](deploy/v2/README.md)。本地模拟收信和腾讯云真实邮件联调使用两个独立的部署项目。新主机使用[独立域名部署包](deploy/v2/README.md#生产发布)。客户端分发和公网切换需单独核验。
 
 ## Windows 离线启动
 
