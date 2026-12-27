@@ -1,9 +1,9 @@
 // Runs the email and download admission UI against fresh local Core, HTTPS, PostgreSQL and Mailpit.
 const assert = require('node:assert/strict');
-const {spawn} = require('node:child_process');
+const {spawn, spawnSync} = require('node:child_process');
 const {createHash, randomUUID, X509Certificate} = require('node:crypto');
 const {once} = require('node:events');
-const {closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync} = require('node:fs');
+const {closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync} = require('node:fs');
 const {join, resolve, sep} = require('node:path');
 const {connect} = require('node:tls');
 const {launch, sleep} = require('./cdp.cjs');
@@ -14,6 +14,19 @@ const origin = 'https://127.0.0.2:57043';
 const inbox = 'http://127.0.0.1:57026';
 const evidence = join(here, '.next-p3-review-evidence');
 const windows = '/api/node/downloads/windows';
+
+function profilePython() {
+  const configured = process.env.AETHER_V2_PYTHON;
+  if (configured && (!/^[a-z]:[\\/].+\.exe$/i.test(configured) || !statSync(configured, {throwIfNoEntry: false})?.isFile())) {
+    throw new Error('AETHER_V2_PYTHON must be an absolute path to a local Python 3.10 executable.');
+  }
+  const exe = configured || 'py';
+  const args = configured ? [] : ['-3.10'];
+  const check = spawnSync(exe, [...args, '-I', '-B', '-S', '-c', 'import sys; sys.exit(sys.version_info[:2] != (3, 10))'],
+    {cwd: here, windowsHide: true, stdio: 'ignore'});
+  if (check.status !== 0) throw new Error('Python 3.10 is required. Check py -3.10 or set AETHER_V2_PYTHON.');
+  return {exe, args};
+}
 
 function start(exe, args, filename, env) {
   const log = openSync(filename, 'wx');
@@ -64,13 +77,14 @@ async function enterCode(page, email) {
 }
 
 async function main() {
+  const python = profilePython();
   mkdirSync(evidence, {recursive: true});
   const runtime = mkdtempSync(join(here, '.next-p3-real-'));
   const env = {...process.env, TEMP: runtime, TMP: runtime, NEXT_PUBLIC_AUTH_MODE: 'email-cookie', NEXT_TELEMETRY_DISABLED: '1',
     CORE_URL: 'http://127.0.0.1:56931', AETHER_WEB_DIST_DIR: '.next-p3-review'};
   const profile = join(runtime, 'profile');
   const proofPath = join(profile, 'e2e-instance.json');
-  const runner = start('py', ['-3.10', '-B', join(__dirname, 'v2-real-profile.py'), runtime], join(evidence, `${randomUUID()}-profile.log`), env);
+  const runner = start(python.exe, [...python.args, '-B', join(__dirname, 'v2-real-profile.py'), runtime], join(evidence, `${randomUUID()}-profile.log`), env);
   // The profile helper requires an empty runtime on entry. Next only starts after readiness.
   let web;
   let browser;

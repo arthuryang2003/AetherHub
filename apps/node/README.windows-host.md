@@ -88,9 +88,9 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $fixtureNode
 
 ### 礼部浏览器驱动交接
 
-现有入口在 [`tests/e2e/path-b-browser.mjs`](../../tests/e2e/path-b-browser.mjs)，调用为 `runBrowserPath(env, browser, { handoff, scenario })`，`scenario === 'full'` 才执行暂停、掉线重连和换机。`env` 来自 [`modelEnvironment(marker)`](../../tests/e2e/path-b-profile.mjs)，浏览器来自 [`launch(env, { modelFixture: true })`](../../tests/e2e/chromium.mjs)。`handoff(action, name)` 的已有动作是 `pair`、`without-consent`、`enable`、`pause`、`disconnect`。`pair` 让本机 CLI 继续等待，并通过当前调用返回短码供浏览器批准。其余动作依次接 `run --cpu-only`、`run --cpu-only --chat-history`、向该子进程发送正常停止信号，以及只断开该测试进程。重连再次调用 `enable`。原设备的恢复使用同一 Windows 测试资料，替换设备使用独立 Windows 测试资料和系统已知文件夹。
+浏览器入口为 [`tests/e2e/path-b-browser.mjs`](../../tests/e2e/path-b-browser.mjs)，启动顺序和参数见 [Windows 隔离联调](../../deploy/README.v2-local.md)。`--scenario full` 包含暂停与断联路径，两者的驱动行为仍待单独复核。原设备的恢复使用同一 Windows 测试资料。换机还需要 `--second-node-exe`、独立 Windows 测试资料和系统已知文件夹。
 
-部署启动器当前把 `.3` 工件放在 `deploy/.aether/v2-model-fixture/run-<instance>/`，证明使用 `core_build.exe`，数据库角色由独立启动参数确定。浏览器的现行 `path-b-profile.mjs` 固定核对 `local-dev/`、`core_build.executable` 和 `database.role`，需与本轮证明格式对齐后才能接入驱动。`deploy` 没有第二套 `runBrowserPath` 调用入口。节点证据以新旧进程 PID / 启动时间、EXE 摘要、浏览器任务 `id` 和控制台 `CPU task claimed` / `CPU task receipt` 为准，记录时省略短码、凭据、中文正文及存档路径。已有驱动可完成配对和重连后的聊天读取，CPU 任务领取与进程身份由原生侧记录并与浏览器结果对照。
+启动器将 `.3` 工件放在 `deploy/.aether/v2-model-fixture/run-<instance>/`。[浏览器预检](../../tests/e2e/path-b-profile.mjs) 核对同一轮目录、`core_build.exe`、`database.role`、CA 和监听归属。节点证据以新旧进程 PID / 启动时间、EXE 摘要、浏览器任务 `id` 和控制台 `CPU task claimed` / `CPU task receipt` 为准，记录时省略短码、凭据、中文正文及存档路径。
 
 ## 验证范围
 

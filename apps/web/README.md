@@ -34,7 +34,7 @@ node test/browser/v2-smoke.cjs
 
 脚本在 `127.0.0.1:56931` 启动 Core 接口夹具，在 `127.0.0.1:56932` 启动独立 Web 构建。四视口、条款、下载、离线任务和历史截图写入 `.next-p3-review-evidence/`。P1/P2 和 P3 首轮证据仍位于 `.next-p12-evidence/` 和 `.next-p3-evidence/`。浏览器检查使用环回 HTTP 安全上下文，拦截通过校验的文件保存动作以核对文件名和字节数。
 
-完成同一份构建后，可运行 `node test/browser/v2-real.cjs` 用真实 Core、Caddy、PostgreSQL、Mailpit 和 Agents 验证。该脚本复用运维启动器与本机已有的离线依赖，在 `apps/web/.next-p3-real-*/` 下新建数据和私有 CA，使用独立环回端口，SMTP 只接收 `@example.test`，测试结束关闭进程。用例覆盖邀请码与会话、当前账号的下载资格、120 字边界、CSV 分析、保留行号的原文检索、三次各扣 3 点及历史只读回看。安装包内容、签名配置、Windows 本机安装及 GPU 保留独立实机验收。
+完成同一份构建后，可运行 `node test/browser/v2-real.cjs` 用真实 Core、Caddy、PostgreSQL、Mailpit 和 Agents 验证。先按 [Windows 离线启动说明](../../deploy/README.v2-local.md) 准备依赖。脚本默认使用 `py -3.10`，也可用 `AETHER_V2_PYTHON` 指定 Python 3.10.x 可执行文件的绝对路径。脚本在 `apps/web/.next-p3-real-*/` 下新建数据和私有 CA，使用独立环回端口，SMTP 只接收 `@example.test`，测试结束关闭进程。用例覆盖邀请码与会话、当前账号的下载资格、120 字边界、CSV 分析、保留行号的原文检索及历史只读回看。此脚本仍断言三次各扣 3 点，和当前免费 CPU 规则有冲突，不能据此判定联合验收通过。安装包内容、签名配置、Windows 本机安装及 GPU 保留独立实机验收。
 
 ## 本地原型的验证范围
 
