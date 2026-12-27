@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { assertAbandonedTurn, assertUnknownOutcome, checkTemporarySave, nativeLifecycle, parseNodeTaskLog,
+import { assertAbandonedTurn, assertUnknownOutcome, assistant, checkTemporarySave, clickText, nativeLifecycle, parseNodeTaskLog,
   primaryStatus, recoverTemporary, saveTemporary, verifyTemporaryHistory } from './path-b-browser.mjs';
 
 // Real child lifetimes, synthetic CLI protocol. No node executable, account, DPAPI or network.
@@ -357,4 +357,84 @@ test('drawer rejects missing known history, premature or abandoned saves, and ab
   await assert.rejects(historyReader([[original, retained], [row('duplicate', known.retained)]]).verify(retained.id),
     /retained temporary/);
   await assert.rejects(historyReader([[original, retained]]).verify('wrong'), /retained temporary/);
+});
+
+const assistants = [['gpt', 'GPT'], ['gemini', 'Gemini']];
+
+// Run the real markControl and navigation predicates on a static synthetic page.
+function assistantPage(cards, {sidebar = true, wrongRoute = false, composer = true} = {}) {
+  const location = {pathname: ''};
+  const actions = [];
+  let selected;
+  const links = (area, items) => items.map(([id, innerText, hidden]) => ({
+    area, innerText, href: '/dashboard/chat/' + id,
+    getClientRects: () => hidden ? [] : [1],
+    setAttribute() { selected = this; }, removeAttribute() { selected = undefined; },
+  }));
+  const anchors = [...links('sidebar', sidebar ? assistants : []), ...links('grid', cards)];
+  const document = {
+    querySelectorAll(selector) {
+      return anchors.filter(link => {
+        const target = 'a[href="' + link.href + '"]';
+        return selector === target || (link.area === 'grid' && selector === '.av-assistant-grid ' + target);
+      });
+    },
+    querySelector(selector) {
+      if (selector === '[data-path-b-click]') return selected;
+      return selector === '#av-chat-prompt' && composer && selected ? {} : null;
+    },
+  };
+  return {
+    actions,
+    front() { actions.push('front'); },
+    goto(path) { actions.push(path); location.pathname = path; },
+    evaluate(expression) {
+      const result = runInNewContext(expression, {document, location});
+      // No new render is possible here. Avoid waiting for the browser timeout.
+      if (result === false) throw Error(selected ? 'navigation incomplete' : 'no unique visible target');
+      return result;
+    },
+    click(selector) {
+      assert.equal(selector, '[data-path-b-click]');
+      actions.push(selected.area + selected.href);
+      if (!wrongRoute) location.pathname = selected.href;
+    },
+  };
+}
+
+test('desktop assistant links are ambiguous globally but only the matching grid card is clicked', async () => {
+  for (const [id, label] of assistants) {
+    const page = assistantPage(assistants);
+    const globalLink = 'a[href="/dashboard/chat/' + id + '"]';
+    assert.equal(page.evaluate('document.querySelectorAll(' + JSON.stringify(globalLink) + ').length'), 2);
+    await assert.rejects(clickText(page, label, globalLink), /no unique visible target/);
+    await assistant(page, id, label);
+    assert.deepEqual(page.actions, ['front', '/dashboard/chat', 'grid/dashboard/chat/' + id]);
+  }
+});
+
+test('mobile assistant navigation works without sidebar links', async () => {
+  for (const [id, label] of assistants) {
+    const page = assistantPage(assistants, {sidebar: false});
+    await assistant(page, id, label);
+    assert.deepEqual(page.actions, ['front', '/dashboard/chat', 'grid/dashboard/chat/' + id]);
+  }
+});
+
+test('assistant navigation rejects sidebar-only, duplicate, hidden, mislabeled or misrouted cards', async () => {
+  for (const [id, label] of assistants) {
+    for (const cards of [[], [[id, label], [id, label]], [[id, label, true]], [[id, label + ' extra']], [['other', label]]]) {
+      const page = assistantPage(cards);
+      await assert.rejects(assistant(page, id, label), /no unique visible target/);
+      assert.deepEqual(page.actions, ['front', '/dashboard/chat']);
+    }
+  }
+});
+
+test('assistant click requires both the destination route and its composer', async () => {
+  for (const fault of [{wrongRoute: true}, {composer: false}]) {
+    const page = assistantPage(assistants, fault);
+    await assert.rejects(assistant(page, 'gpt', 'GPT'), /navigation incomplete/);
+    assert.deepEqual(page.actions, ['front', '/dashboard/chat', 'grid/dashboard/chat/gpt']);
+  }
 });

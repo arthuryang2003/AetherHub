@@ -244,10 +244,10 @@ export async function verifyLocalCpuSummaryTask(page, account, nodeId, handoff, 
   return { taskId: created.id, summary: completed.result.summary };
 }
 
-async function assistant(page, id, label) {
+export async function assistant(page, id, label) {
   await page.front();
   await page.goto('/dashboard/chat');
-  await clickText(page, label, 'a[href="/dashboard/chat/' + id + '"]');
+  await clickText(page, label, '.av-assistant-grid a[href="/dashboard/chat/' + id + '"]');
   await wait(page, 'location.pathname === ' + text('/dashboard/chat/' + id) + ' && !!document.querySelector(' + text(composer) + ')',
     'assistant route and chat composer render');
 }
