@@ -34,12 +34,16 @@ const response = (page, offset, path, status, label) => eventually(() =>
     (typeof path === 'string' ? event.pathname === path : path.test(event.pathname))), label, 35000);
 const wait = (page, expression, label, timeout = 16000) => eventually(() => page.evaluate(expression), label, timeout);
 
-export async function clickText(page, content, selector = 'button') {
+async function markControl(page, content, selector) {
   await wait(page, '(() => {const controls = [...document.querySelectorAll(' + text(selector) + ')]'
     + '.filter(e => e.innerText.trim() === ' + text(content) + ' && e.getClientRects().length && !e.disabled);'
     + 'if (controls.length !== 1) return false;'
     + 'document.querySelector("[data-path-b-click]")?.removeAttribute("data-path-b-click");'
     + 'controls[0].setAttribute("data-path-b-click", ""); return true;})()', 'expected product control is available');
+}
+
+export async function clickText(page, content, selector = 'button') {
+  await markControl(page, content, selector);
   await page.click('[data-path-b-click]');
 }
 
@@ -261,10 +265,12 @@ function requestCount(page, path, method, offset = 0) {
   return page.events.slice(offset).filter(e => e.pathname === path && e.method === method).length;
 }
 
+function archiveWrite(e) {
+  return e.method && e.method !== 'GET' && (e.pathname === conversationPath || e.pathname.startsWith(conversationPath + '/'));
+}
+
 export function assertNoArchiveWrites(page, offset) {
-  check(!page.events.slice(offset).some(e => e.method && e.method !== 'GET' &&
-    (e.pathname === conversationPath || e.pathname.startsWith(conversationPath + '/'))),
-  'temporary or rejected turn issued a history mutation');
+  check(!page.events.slice(offset).some(archiveWrite), 'temporary or rejected turn issued a history mutation');
 }
 
 async function dispatch(page, prompt) {
@@ -365,8 +371,49 @@ async function refreshPrimary(page, statusText) {
     await page.click('.av-primary-toggle');
     await wait(page, '!!document.querySelector(".av-primary-expand")', 'primary controls expanded');
   }
-  await clickText(page, '刷新主电脑', '.av-primary-expand button');
+  await markControl(page, '刷新主电脑', '.av-primary-expand button');
+  const offset = page.events.length;
+  await page.click('[data-path-b-click]');
+  await response(page, offset, '/api/chat/primary-device', 200, 'fresh primary response after refresh');
+  check(requestCount(page, '/api/chat/primary-device', 'GET', offset) > 0, 'primary refresh missing GET');
   await wait(page, visible(availability, statusText), 'assistant shows the current main computer status', 35000);
+}
+
+const temporaryStatus = '临时聊天（仅本页保留）';
+const manualSave = '保存本页对话到主电脑';
+
+export async function recoverTemporary(page, account, node, offset) {
+  await primaryStatus(account, node, 'available');
+  await refreshPrimary(page, temporaryStatus);
+  await wait(page, visible('.av-chat-transcript button', manualSave), 'recovered client offers manual save');
+  const result = await account.call('GET', '/api/chat/primary-device');
+  const current = expect(result, 200, 'primary after temporary recovery');
+  check(result.headers[primaryHeader.toLowerCase()] === 'required' && current.node_id === node &&
+    current.status === 'available', 'temporary recovery lost the available primary');
+  check(await page.evaluate(visible(availability, temporaryStatus)), 'recovery left temporary mode');
+  assertNoArchiveWrites(page, offset);
+}
+
+export function checkTemporarySave(page, offset, confirmation, id) {
+  const writes = page.events.slice(confirmation).filter(archiveWrite);
+  check(!page.events.slice(offset, confirmation).some(archiveWrite) && writes.length === 2 &&
+    writes.every(e => e.method === 'POST') && writes[0].pathname === conversationPath &&
+    writes[1].pathname === conversationPath + '/' + id + '/messages', 'manual save requires one confirmed create then append');
+  check(requestCount(page, inferencePath, 'POST', offset) === 1 &&
+    requestCount(page, inferencePath, 'POST', confirmation) === 0, 'temporary save repeated inference');
+}
+
+export async function saveTemporary(page, offset) {
+  await page.front();
+  await clickText(page, manualSave, '.av-chat-transcript button');
+  await markControl(page, '确认保存', '.av-chat-transcript button');
+  check(await page.evaluate(visible(availability, temporaryStatus)), 'temporary mode ended before confirmation');
+  assertNoArchiveWrites(page, offset);
+  const confirmation = page.events.length;
+  await page.click('[data-path-b-click]');
+  const id = await savedReceipt(page, confirmation, true);
+  checkTemporarySave(page, offset, confirmation, id);
+  return {id, confirmation};
 }
 
 async function lockedHistory(page, oldPrompt) {
@@ -514,22 +561,14 @@ export async function runBrowserPath(env, browser, { handoff, scenario = 'full',
 
       await handoff('enable', firstDevice);
       await env.audit();
-      await primaryStatus(restored, main, 'available');
-      await refreshPrimary(b, '聊天存储可用');
-      await wait(b, visible('.av-chat-transcript button', '保存本页对话到主电脑'), 'recovered client offers manual save');
+      await recoverTemporary(b, restored, main, retainedOffset);
       const reader = await one.page();
       await assistant(reader, 'gpt', 'GPT');
       await openHistory(reader, title, round3.turns);
       check(!await reader.evaluate(visible(history, abandoned)) && !await reader.evaluate(visible(history, retained)),
         'temporary history was visible to another browser before manual save');
-      await b.front();
-      await clickText(b, '保存本页对话到主电脑');
-      assertNoArchiveWrites(b, retainedOffset);
-      const saveOffset = b.events.length;
-      await clickText(b, '确认保存');
-      const manual = await savedReceipt(b, saveOffset, true);
-      check(manual !== round3.id && requestCount(b, inferencePath, 'POST', retainedOffset) === 1,
-        'temporary save overwrote saved history or repeated inference');
+      const manual = await saveTemporary(b, retainedOffset);
+      check(manual.id !== round3.id, 'temporary save overwrote saved history');
       await reader.front();
       await refreshHistoryDrawer(reader);
       await openHistory(reader, retained, [retained, fixtureReply(1)]);
@@ -541,6 +580,7 @@ export async function runBrowserPath(env, browser, { handoff, scenario = 'full',
         'GPT content leaked into another assistant history');
       await assistant(reader, 'gpt', 'GPT');
       await openHistory(reader, title, round3.turns);
+      checkTemporarySave(b, retainedOffset, manual.confirmation, manual.id);
       assertUnknownOutcome(a, unknown.offset, unknown.key);
       console.log('PASS pause and disconnect locked history, temporary chats remained isolated and restore required explicit save');
 

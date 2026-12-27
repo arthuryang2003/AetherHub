@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import test from 'node:test';
-import { nativeLifecycle, parseNodeTaskLog, primaryStatus } from './path-b-browser.mjs';
+import { runInNewContext } from 'node:vm';
+import { checkTemporarySave, nativeLifecycle, parseNodeTaskLog, primaryStatus, recoverTemporary, saveTemporary } from './path-b-browser.mjs';
 
 // Real child lifetimes, synthetic CLI protocol. No node executable, account, DPAPI or network.
 function harness(fault = '') {
@@ -132,4 +133,91 @@ test('the primary status must refer to this device and distinguish pause from of
 test('receipt cannot match a partial ID or a failed task', () => {
   assert.deepEqual(parseNodeTaskLog(['CPU task claimed: ntask_10', 'CPU task receipt: ntask_1 RECONCILING'], 'ntask_1'),
     {claimed: false, receipt: false});
+});
+
+const primary = '/api/chat/primary-device';
+const archive = '/api/chat/conversations';
+const inference = '/api/model-inference';
+const post = pathname => ({method: 'POST', pathname});
+const append = post(archive + '/fixture/messages');
+
+// Render only the controls and request metadata used by the temporary-save driver.
+function temporaryPage(fault) {
+  const events = [post(inference), {pathname: inference, status: 200}];
+  const clicks = [];
+  let selected;
+  let confirmations = 0;
+  const element = innerText => ({
+    innerText, getClientRects: () => [1], setAttribute() { selected = innerText; }, removeAttribute() {},
+  });
+  const document = {
+    querySelector: selector => selector === '.av-primary-expand' ? element('') : null,
+    querySelectorAll(selector) {
+      switch (selector) {
+        case '.av-primary-expand button': return [element('刷新主电脑')];
+        case '.av-chat-status-strip [role=status]': return [element(fault === 'mode' ? '聊天存储可用' : '临时聊天（仅本页保留）')];
+        case '.av-chat-transcript button':
+          return fault === 'missing' ? [] : [element(clicks.length === 1 ? '保存本页对话到主电脑' : '确认保存')];
+        case '.av-chat-transcript [role=status]': return [element('主电脑已保存')];
+        default: throw Error('unexpected selector');
+      }
+    },
+  };
+  const page = {
+    events, front: async () => {},
+    evaluate(expression) {
+      const ok = runInNewContext(expression, {document});
+      assert.ok(ok, 'driver requested control outside temporary flow');
+      return ok;
+    },
+    click(selector) {
+      assert.equal(selector, '[data-path-b-click]');
+      clicks.push(selected);
+      if (selected === '刷新主电脑') {
+        if (fault !== 'stale') events.push({pathname: primary, method: 'GET'});
+        events.push({pathname: primary, status: 200});
+      } else if (selected === '保存本页对话到主电脑') {
+        if (fault === 'early') events.push(post(archive));
+      } else if (selected === '确认保存') {
+        events.push(post(archive), {pathname: archive, status: 201}, append, {pathname: append.pathname, status: 200});
+      }
+    },
+  };
+  const account = {async call(method, path) {
+    assert.deepEqual([method, path], ['GET', primary]);
+    const changed = ++confirmations === 2 && fault === 'rebound';
+    return {status: 200, headers: {'x-chat-primary-device': 'required'},
+      json: {node_id: changed ? 'B' : 'A', status: 'available'}};
+  }};
+  return {page, account, clicks};
+}
+
+test('temporary mode survives primary refresh and saves once only after confirmation', async () => {
+  const {page, account, clicks} = temporaryPage();
+  await recoverTemporary(page, account, 'A', 0);
+  const receipt = await saveTemporary(page, 0);
+  assert.equal(receipt.id, 'fixture');
+  assert.deepEqual(clicks, ['刷新主电脑', '保存本页对话到主电脑', '确认保存']);
+  page.events.push(post(inference));
+  assert.throws(() => checkTemporarySave(page, 0, receipt.confirmation, receipt.id), /inference/);
+});
+
+test('temporary recovery rejects missing refresh GET, swapped device and unconfirmed writes', async () => {
+  for (const [fault, reason] of [['stale', /missing GET/], ['rebound', /lost the available primary/],
+    ['mode', /outside temporary flow/], ['missing', /outside temporary flow/]]) {
+    const {page, account} = temporaryPage(fault);
+    await assert.rejects(recoverTemporary(page, account, 'A', 0), reason);
+  }
+  const {page, account} = temporaryPage('early');
+  await recoverTemporary(page, account, 'A', 0);
+  await assert.rejects(saveTemporary(page, 0), /history mutation/);
+});
+
+test('temporary archive rejects early, missing, reordered, unrelated or duplicate writes', () => {
+  const create = post(archive);
+  for (const writes of [[create], [append], [append, create], [create, create, append], [create, append, append],
+    [create, post(archive + '/other/messages')], [create, append, {method: 'DELETE', pathname: archive + '/fixture'}]]) {
+    assert.throws(() => checkTemporarySave({events: [post(inference), ...writes]}, 0, 1, 'fixture'), /confirmed/);
+  }
+  assert.throws(() => checkTemporarySave({events: [post(inference), create, append]}, 0, 2, 'fixture'), /confirmed/);
 });

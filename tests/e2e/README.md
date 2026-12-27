@@ -24,6 +24,8 @@ node --test selftest.mjs p34.selftest.mjs path-b-lifecycle.selftest.mjs
 3. 断联时只强制结束本轮工作进程，不调用暂停。按服务端最后心跳起算 45 秒自然过期，轮询同一设备直至 `offline`，期间见到 `paused` 即失败。恢复后再验证临时对话和手动保存。
 4. 单设备命令不验证换机。第二台设备要有独立 Windows 测试资料，仅提供另一个 EXE 文件名不能证明隔离。
 
+临时对话恢复的定向自测为 `node --test --test-name-pattern="temporary" path-b-lifecycle.selftest.mjs`，只模拟控件和事件。正式 full 需要已授权的隔离用户。恢复时核实原节点 available，点击“刷新主电脑”并检查新 GET 和 200 回应。状态栏仍显示“临时聊天（仅本页保留）”，出现手动保存按钮。确认前不允许归档写入，确认后只允许创建一次、追加一次。跨窗口重读后再次核对写入和推理次数。
+
 ## 本地正式联调
 
 使用 [Windows 原生隔离配置](../../deploy/README.v2-local.md) 的 `up` 模式。本套件只读 `deploy/.aether/v2-parallel-native/e2e-instance.json`、当前实例公共 CA 和 PostgreSQL PID 文件。预检核验 32 位十六进制实例标识及短期有效期、固定回环入口、PostgreSQL 标识、启动器进程、服务监听 PID、TLS、Mailpit SMTP 收件人域和 Core 能力。Web 用例同时要求证明记录 Web 回环监听。实例标记与随机批次共同生成唯一的 `@example.test` 测试地址。实例证明的新鲜度指当前启动和监听归属，数据库是否为空需单独取证。
