@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 
 const configuredStudioUrl = new URL(process.env.NEXT_PUBLIC_STUDIO_URL||'http://127.0.0.1:3001');
-const studioDisabled = process.env.NEXT_PUBLIC_DISABLE_STUDIO==='1'||process.env.NEXT_PUBLIC_PUBLIC_BEARER==='1';
+const studioDisabled = process.env.NEXT_PUBLIC_DISABLE_STUDIO==='1'||process.env.NEXT_PUBLIC_PUBLIC_BEARER==='1'||process.env.NEXT_PUBLIC_AUTH_MODE==='email-cookie';
 export const studioOrigin = configuredStudioUrl.origin;
 
 const isLoopback = (hostname:string) => {

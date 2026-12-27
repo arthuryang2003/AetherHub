@@ -2,7 +2,7 @@
 
 import {AudioLines,CircleStop,Link2,MicOff,Radio,Volume2} from 'lucide-react';
 import {useEffect,useRef,useState} from 'react';
-import {api,body,errorText,esc,publicBearerMode} from './api-client';
+import {api,body,errorText,esc,publicWorkspace} from './api-client';
 import {validateTrialIce} from './live-trial-ice';
 
 const negotiatedOnce=new Set<string>();
@@ -58,7 +58,7 @@ export function FirstPartyMedia({runId,active,resumeBlocked,initialText}:{runId?
       // relay over TLS, never camera/microphone or an arbitrary browser URL.
       const ice=await api<{ice_servers?:unknown;ice_transport_policy?:unknown}>(`/runs/${esc(runId)}/media/ice`,{signal:setup.signal});
       if(setup.signal.aborted)return;
-      const cfg=validateTrialIce(ice,publicBearerMode);
+      const cfg=validateTrialIce(ice,publicWorkspace);
       if(!cfg)throw new Error('未取得经授权且符合当前连接策略的媒体中继配置。');
       const pc=new RTCPeerConnection(cfg);
       peer={pc,stream:new MediaStream(),abort:new AbortController()};current.current=peer;

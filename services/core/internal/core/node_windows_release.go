@@ -3,6 +3,8 @@ package core
 import (
 	"bytes"
 	"crypto/sha256"
+	"debug/pe"
+	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -124,8 +126,69 @@ func loadApprovedWindowsRelease(root, approval string) (map[string]nodeArtifact,
 		View: nodeDownloadView{Platform: "windows", Arch: "amd64", Version: m.Version,
 			URL: "/api/node/downloads/windows", SHA256: m.SHA256, Size: m.Size,
 			TermsVersion: m.TermsVersion, TermsSHA256: m.TermsSHA256, ManifestSHA256: approval, Profile: m.Profile},
-		content: installer, terms: terms,
+		content: installer, terms: terms, embeddedCertificateTable: hasWindowsCertificateTable(installer),
 	}}, nil
+}
+
+// Check that the pinned installer has an embedded PKCS #7 certificate table.
+// The independent release approval verifies the actual signer and timestamp.
+func hasWindowsCertificateTable(raw []byte) bool {
+	file, err := pe.NewFile(bytes.NewReader(raw))
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	header, ok := file.OptionalHeader.(*pe.OptionalHeader64)
+	const securityDirectory = 4
+	if !ok || header.NumberOfRvaAndSizes <= securityDirectory {
+		return false
+	}
+	dir := header.DataDirectory[securityDirectory]
+	start, size := uint64(dir.VirtualAddress), uint64(dir.Size)
+	if size < 8 || start%8 != 0 || start < uint64(header.SizeOfHeaders) || start+size > uint64(len(raw)) {
+		return false
+	}
+	for _, section := range file.Sections {
+		if section.Size > 0 && start < uint64(section.Offset)+uint64(section.Size) {
+			return false
+		}
+	}
+	table := raw[start : start+size]
+	found := false
+	for len(table) > 0 {
+		if len(table) < 8 {
+			return false
+		}
+		length := uint64(binary.LittleEndian.Uint32(table[:4]))
+		padded := (length + 7) &^ 7
+		if length < 8 || padded > uint64(len(table)) || len(bytes.Trim(table[length:padded], "\x00")) != 0 {
+			return false
+		}
+		const winCertRevision2, winCertPKCSSignedData = 0x0200, 0x0002
+		if binary.LittleEndian.Uint16(table[4:6]) == winCertRevision2 &&
+			binary.LittleEndian.Uint16(table[6:8]) == winCertPKCSSignedData {
+			var info struct {
+				Type asn1.ObjectIdentifier
+				Data asn1.RawValue
+			}
+			signedData := asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}
+			rest, err := asn1.Unmarshal(table[8:length], &info)
+			if err != nil || !info.Type.Equal(signedData) || info.Data.Class != asn1.ClassContextSpecific ||
+				info.Data.Tag != 0 || !info.Data.IsCompound || len(info.Data.Bytes) == 0 ||
+				len(rest) > 7 || len(bytes.Trim(rest, "\x00")) != 0 {
+				return false
+			}
+			var payload asn1.RawValue
+			rest, err = asn1.Unmarshal(info.Data.Bytes, &payload)
+			if err != nil || len(rest) != 0 || payload.Class != asn1.ClassUniversal ||
+				payload.Tag != asn1.TagSequence || !payload.IsCompound || len(payload.Bytes) == 0 {
+				return false
+			}
+			found = true
+		}
+		table = table[padded:]
+	}
+	return found
 }
 
 // Structural gate only: the entry point must have nonempty on-disk backing in

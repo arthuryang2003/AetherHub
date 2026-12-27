@@ -39,7 +39,8 @@ func TestModelInferenceStrictWireAndDefaultOff(t *testing.T) {
 		{"null consent", strings.Replace(good, `"consent":true`, `"consent":null`, 1), false},
 		{"string consent", strings.Replace(good, `"consent":true`, `"consent":"true"`, 1), false},
 		{"blank text", strings.Replace(good, "synthetic prompt", "  ", 1), false},
-		{"UTF8 bound", strings.Replace(good, "synthetic prompt", strings.Repeat("台", 1334), 1), false},
+		{"UTF8 at bound", strings.Replace(good, "synthetic prompt", strings.Repeat("台", 24576/3), 1), true},
+		{"UTF8 over bound", strings.Replace(good, "synthetic prompt", strings.Repeat("台", 24576/3)+"x", 1), false},
 		{"unknown replay token", strings.Replace(good, key, "mi_"+strings.Repeat("0", 48), 1), false},
 		{"trailing object", good + `{}`, false},
 		{"system untrusted", strings.Replace(good, `"role":"user"`, `"role":"system"`, 1), false},
@@ -189,7 +190,7 @@ func TestPostgresModelDispatchAdmissionSingleSendAndReceipt(t *testing.T) {
 	}
 	expect(t, w, 200)
 	out := unpack[modelInferenceOutput](t, w)
-	if out.Text != reply || out.Usage == nil || out.Usage.TotalTokens != 20 || out.WalletPointsCharged != 0 {
+	if out.Text != reply || out.Usage == nil || out.Usage.TotalTokens != 20 || out.WalletPointsCharged == nil || *out.WalletPointsCharged != 0 {
 		t.Fatal("unexpected known usage")
 	}
 
@@ -220,7 +221,7 @@ func TestPostgresModelDispatchAdmissionSingleSendAndReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.api.Engine.Store = p
-	f.api.Engine.Now = func() time.Time { return at.Add(time.Minute) }
+	f.api.Engine.Now = func() time.Time { return at.Add(modelDispatchPending + time.Second) }
 	for _, tc := range []struct{ key, status string }{{key, "confirmed"}, {ambiguous, "unknown"}, {ghost, "unknown"}} {
 		w = req(f.h, "GET", path+"/"+tc.key, nil, "", f.operator)
 		expect(t, w, 200)

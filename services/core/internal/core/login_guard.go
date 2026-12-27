@@ -39,16 +39,20 @@ type loginThrottle struct {
 }
 
 func (g *loginThrottle) admit(username string, at time.Time) bool {
+	return g.admitWithin(username, at, privateLoginPerBucket, privateLoginGlobal, privateLoginConcurrent)
+}
+
+func (g *loginThrottle) admitWithin(key string, at time.Time, perBucket, global, concurrent int) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !g.initialized {
 		g.seed = maphash.MakeSeed()
 		g.initialized = true
 	}
-	bucket := &g.accounts[maphash.String(g.seed, username)%uint64(len(g.accounts))]
+	bucket := &g.accounts[maphash.String(g.seed, key)%uint64(len(g.accounts))]
 	bucket.renew(at)
 	g.global.renew(at)
-	if bucket.attempts >= privateLoginPerBucket || g.global.attempts >= privateLoginGlobal || g.inFlight >= privateLoginConcurrent {
+	if bucket.attempts >= perBucket || g.global.attempts >= global || g.inFlight >= concurrent {
 		return false
 	}
 	bucket.attempts++

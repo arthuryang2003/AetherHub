@@ -33,6 +33,7 @@ type API struct {
 	Origin              string
 	PrivateAccounts     *accountSet
 	PublicBearer        bool
+	EmailAuth           *emailAuthConfig
 	GPU                 *gpuConfig
 	Trial               *trialConfig
 	Wallet              *walletConfig
@@ -47,15 +48,19 @@ type API struct {
 	appBrokerOnce       sync.Once
 	appBroker           *appSessionBroker
 	nodeExecGate        sync.Mutex
+	chatRelay           chatHistoryRelay
 	nodeStartThrottle   loginThrottle
 	nodeApproveThrottle loginThrottle
 	privateAuth         loginThrottle
+	emailVerifyThrottle loginThrottle
 	registrationAuth    loginThrottle
 }
 
 func tenantOf(c *gin.Context) string { return c.GetString(tenantKey) }
 
-func (a *API) legacyGPUAvailable() bool { return !a.NodesEnabled && a.PublicRegistration == nil }
+func (a *API) legacyGPUAvailable() bool {
+	return !a.emailMode() && !a.NodesEnabled && a.PublicRegistration == nil
+}
 
 func (a *API) Handler() http.Handler {
 	r := gin.New()
@@ -75,10 +80,10 @@ func (a *API) Handler() http.Handler {
 		c.Header("Cache-Control", "no-store")
 		c.Header("X-Content-Type-Options", "nosniff")
 		isWrite := c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead && c.Request.Method != http.MethodOptions
-		if isWrite || a.PublicBearer {
+		if isWrite || a.publicAccounts() {
 			origins := c.Request.Header.Values("Origin")
 			site := c.Request.Header.Get("Sec-Fetch-Site")
-			if len(origins) > 1 || (len(origins) == 1 && origins[0] != a.Origin) || (a.PublicBearer && isWrite && len(origins) != 1) || site == "cross-site" || (a.PublicBearer && site == "same-site") {
+			if len(origins) > 1 || (len(origins) == 1 && origins[0] != a.Origin) || (a.publicAccounts() && isWrite && len(origins) != 1) || site == "cross-site" || (a.publicAccounts() && site == "same-site") {
 				respondError(c, problem(403, "origin_forbidden", "Origin is not allowed"))
 				return
 			}
@@ -86,10 +91,18 @@ func (a *API) Handler() http.Handler {
 		c.Next()
 	})
 	routes.POST("/session", a.login)
+	if a.emailMode() {
+		routes.POST("/auth/email/start", a.emailStart)
+		routes.POST("/auth/email/verify", a.emailVerify)
+	}
 	routes.POST("/register", a.register)
 	routes.DELETE("/session", a.logout)
 	routes.GET("/capabilities", func(c *gin.Context) {
-		c.JSON(200, gin.H{"demo_accounts_enabled": a.PrivateAccounts == nil && !a.PublicBearer, "auth_mode": a.authMode(), "registration_available": a.registrationOpen(), "public_registration_available": a.publicRegistrationOpen(), "owned_gpu_available": a.ownedGPUAvailable()})
+		capabilities := gin.H{"demo_accounts_enabled": a.PrivateAccounts == nil && !a.publicAccounts(), "auth_mode": a.authMode(), "registration_available": a.registrationOpen(), "public_registration_available": a.publicRegistrationOpen(), "owned_gpu_available": a.ownedGPUAvailable()}
+		if a.emailMode() {
+			capabilities["invite_required"] = true
+		}
+		c.JSON(200, capabilities)
 	})
 	routes.GET("/apps", func(c *gin.Context) { c.JSON(200, gin.H{"items": publicCatalog()}) })
 	routes.GET("/apps/:id", a.getApp)
@@ -100,7 +113,9 @@ func (a *API) Handler() http.Handler {
 	if a.legacyGPUAvailable() {
 		a.mountTrialBrowser(secured)
 	}
-	a.mountChat(secured)
+	if !a.emailMode() {
+		a.mountChat(secured)
+	}
 	a.mountModelServices(secured)
 	secured.GET("/wallet", a.wallet)
 	secured.POST("/wallet/redeem", a.redeemWalletCode)
@@ -108,6 +123,9 @@ func (a *API) Handler() http.Handler {
 	secured.POST("/owner/point-codes", a.issuePointCode)
 	secured.POST("/owner/accounts/:username/revoke", a.revokeRegistered)
 	secured.GET("/session", a.getSession)
+	if a.emailMode() {
+		secured.POST("/session/refresh", a.refreshEmailSession)
+	}
 	secured.GET("/instances", a.listInstances)
 	secured.POST("/instances", a.createInstance)
 	secured.GET("/instances/:id", a.getInstance)
@@ -125,7 +143,7 @@ func (a *API) Handler() http.Handler {
 			k1kn.model = ""
 		}
 		c.JSON(200, gin.H{
-			"live_available":                     !a.PublicBearer && a.Engine.Runtime != nil && a.Engine.Runtime.Available(c.Request.Context()),
+			"live_available":                     !a.publicAccounts() && a.Engine.Runtime != nil && a.Engine.Runtime.Available(c.Request.Context()),
 			"gpu_trial_available":                false,
 			"copywriter_model_service_available": a.modelInferenceAvailable(),
 			"first_party_live_trial_available":   a.legacyGPUAvailable() && a.trialOperator(c),
@@ -147,6 +165,10 @@ func (a *API) Handler() http.Handler {
 	}
 	secured.GET("/runs", a.listRuns)
 	secured.POST("/runs", a.createRun)
+	if a.emailMode() {
+		secured.GET("/runs/by-idempotency-key", a.findSubmittedRun)
+		secured.GET("/recent", a.listRecent)
+	}
 	secured.GET("/runs/:id", a.getRun)
 	secured.POST("/runs/:id/stop", a.stopRun)
 	secured.GET("/runs/:id/events", a.events)
@@ -209,6 +231,9 @@ func (a *API) sessionCookie(r *http.Request) string {
 }
 
 func (a *API) authMode() string {
+	if a.emailMode() {
+		return authModeEmailCookie
+	}
 	if a.PublicBearer {
 		return authModePublicBearer
 	}
@@ -216,6 +241,13 @@ func (a *API) authMode() string {
 }
 
 func (a *API) sessionToken(r *http.Request) string {
+	if a.emailMode() {
+		raw := a.sessionCookie(r)
+		if len(r.Header.Values("Authorization")) != 0 || !nodeTaskLowerHex(raw, 48) {
+			return ""
+		}
+		return raw
+	}
 	if !a.PublicBearer {
 		return a.sessionCookie(r)
 	}
@@ -243,14 +275,21 @@ func (a *API) auth(c *gin.Context) {
 	raw := a.sessionToken(c.Request)
 	var tenant, username string
 	if raw != "" {
-		err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
+		check := func(s *State) error {
 			sess, ok := s.Sessions[digest(raw)]
 			if !ok || !a.validStoredSession(s, sess, a.Engine.now()) {
 				return nil
 			}
 			tenant, username = sess.Tenant, sess.Username
 			return nil
-		})
+		}
+		ctx := c.Request.Context()
+		var err error
+		if p, ok := a.Engine.Store.(*PGStore); ok {
+			err = p.readState(ctx, false, check)
+		} else {
+			err = a.Engine.Store.Read(ctx, check)
+		}
 		if err != nil {
 			respondError(c, err)
 			return
@@ -265,7 +304,8 @@ func (a *API) auth(c *gin.Context) {
 	c.Next()
 }
 func (a *API) sessionView(s *State, tenant string) gin.H {
-	total, available := s.balance(tenant)
+	precision := walletBalance(s, tenant)
+	total, available := wholePoints(precision.Balance), wholePoints(precision.Available)
 	name, _ := a.tenantName(tenant)
 	if name == "" {
 		for _, entry := range s.Registered {
@@ -276,6 +316,7 @@ func (a *API) sessionView(s *State, tenant string) gin.H {
 		}
 	}
 	out := gin.H{"tenant_id": tenant, "display_name": name, "balance_points": total, "available_points": available, "unit": "points", "demo": a.PrivateAccounts == nil}
+	out["precision"] = precision
 	if a.PrivateAccounts == nil {
 		// Legacy local demo fixture fields; private sessions never expose money aliases.
 		out["balance_cents"], out["available_cents"] = total, available
@@ -283,6 +324,10 @@ func (a *API) sessionView(s *State, tenant string) gin.H {
 	return out
 }
 func (a *API) login(c *gin.Context) {
+	if a.emailMode() {
+		respondError(c, missing())
+		return
+	}
 	if a.PublicBearer && a.PrivateAccounts == nil {
 		respondError(c, problem(503, "auth_unavailable", "Authentication is not available"))
 		return
@@ -357,7 +402,7 @@ func (a *API) login(c *gin.Context) {
 	})
 	if a.NodesEnabled && old != "" {
 		if err == nil {
-			a.revokeAppBearer(replaced, digest(old))
+			a.revokeAppSession(replaced, digest(old))
 		}
 		a.nodeExecGate.Unlock()
 	}
@@ -384,7 +429,7 @@ func (a *API) logout(c *gin.Context) {
 		err := a.Engine.Store.Update(c.Request.Context(), func(s *State) error { removed = s.Sessions[tag]; delete(s.Sessions, tag); return nil })
 		if a.NodesEnabled {
 			if err == nil {
-				a.revokeAppBearer(removed, tag)
+				a.revokeAppSession(removed, tag)
 			}
 			a.nodeExecGate.Unlock()
 		}
@@ -400,7 +445,17 @@ func (a *API) logout(c *gin.Context) {
 }
 func (a *API) getSession(c *gin.Context) {
 	var out gin.H
-	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error { out = a.sessionView(s, tenantOf(c)); return nil })
+	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
+		if a.emailMode() {
+			if err := a.checkStoredActor(c, s); err != nil {
+				return err
+			}
+			out = a.emailSessionView(s, s.Sessions[digest(a.sessionToken(c.Request))])
+			return nil
+		}
+		out = a.sessionView(s, tenantOf(c))
+		return nil
+	})
 	jsonOutput(c, 200, out, err)
 }
 func (a *API) getApp(c *gin.Context) {

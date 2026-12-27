@@ -1,0 +1,747 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { isAbsolute, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { authStart, authVerify, issueInvite, operatorLogin } from './api.mjs';
+import { launch } from './chromium.mjs';
+import { approvedMarker, check, cookieName, eventually, expect, mailbox, mailCode, primaryHeader,
+  safeFailure, sessionFields, sleep, syntheticAddress, token } from './common.mjs';
+import { checkPrivacyEnvironment, modelEnvironment } from './path-b-profile.mjs';
+
+const role = 'path-b-web';
+const firstDevice = 'Path B QA A';
+const secondDevice = 'Path B QA B';
+const history = '#av-chat-history-drawer';
+const composer = '#av-chat-prompt';
+const modelSelect = '.av-chat-model-row select';
+const consent = '.av-chat-consent-bar input';
+const authBar = '.av-chat-auth-bar';
+const submit = '.av-chat-composer-dock button[type=submit]';
+const availability = '.av-chat-status-strip [role=status]';
+const transcript = '.av-chat-messages > li';
+const conversationPath = '/api/chat/conversations';
+const inferencePath = '/api/model-inference';
+const modelName = 'gpt-fixture';
+const serviceName = '路径 B 本地模型夹具';
+const syntheticKey = 'aetherhub-synthetic-model-fixture-v1';
+const text = JSON.stringify;
+const visible = (selector, content) => '[...document.querySelectorAll(' + text(selector) + ')]'
+  + '.some(e => e.getClientRects().length && e.innerText.includes(' + text(content) + '))';
+const response = (page, offset, path, status, label) => eventually(() =>
+  page.events.slice(offset).find(event => event.status === status &&
+    (typeof path === 'string' ? event.pathname === path : path.test(event.pathname))), label, 35000);
+const wait = (page, expression, label, timeout = 16000) => eventually(() => page.evaluate(expression), label, timeout);
+
+export async function clickText(page, content, selector = 'button') {
+  await wait(page, '(() => {const controls = [...document.querySelectorAll(' + text(selector) + ')]'
+    + '.filter(e => e.innerText.trim() === ' + text(content) + ' && e.getClientRects().length && !e.disabled);'
+    + 'if (controls.length !== 1) return false;'
+    + 'document.querySelector("[data-path-b-click]")?.removeAttribute("data-path-b-click");'
+    + 'controls[0].setAttribute("data-path-b-click", ""); return true;})()', 'expected product control is available');
+  await page.click('[data-path-b-click]');
+}
+
+async function fill(page, selector, value) {
+  await page.click(selector);
+  await page.key('a', 2);
+  await page.text(value);
+  await wait(page, 'document.querySelector(' + text(selector) + ')?.value === ' + text(value), 'product field accepts input');
+}
+
+async function select(page, selector, value) {
+  await wait(page, '(() => {const e = document.querySelector(' + text(selector) + ');'
+    + 'if (!e || e.disabled || ![...e.options].some(o => o.value === ' + text(value) + ' && !o.disabled)) return false;'
+    + 'e.value = ' + text(value) + '; e.dispatchEvent(new Event("change", {bubbles:true})); return true;})()',
+  'expected product selection is enabled');
+  await wait(page, 'document.querySelector(' + text(selector) + ')?.value === ' + text(value), 'product selection applied');
+}
+
+function signed(env, value) {
+  return (method, path, headers) => env.call(method, path, { headers: { ...headers, Cookie: cookieName + '=' + value } });
+}
+
+async function login(env, page, invite) {
+  await page.front();
+  await page.goto('/dashboard/models');
+  const oldMail = new Set((await mailbox(env, role)).map(item => item.ID));
+  check(invite ? oldMail.size === 0 : oldMail.size > 0, 'unexpected synthetic inbox state at sign-in');
+  check(!(await page.sessionCookies()).some(cookie => cookie.name === cookieName), 'browser context already has a session');
+  await clickText(page, '邮箱登录', 'main button');
+  await fill(page, '#av-email', syntheticAddress(env, role));
+  for (let attempt = 0; ; attempt++) {
+    const offset = page.events.length;
+    await page.click('dialog[open] form button.av-primary');
+    const start = await eventually(() => page.events.slice(offset).find(e => e.pathname === authStart && e.status),
+      'browser email start response', 35000);
+    if (start.status === 202) break;
+    check(attempt < 2 && start.status === 429 && Number.isInteger(start.retryAfter) &&
+      start.retryAfter >= 1 && start.retryAfter <= 600, 'browser email start failed or throttle exceeded the fixture window');
+    console.log('WAIT browser email rate limit (Retry-After ' + start.retryAfter + 's)');
+    await sleep(start.retryAfter * 1000 + 500);
+  }
+  const { code } = await mailCode(env, role, oldMail);
+  await fill(page, '#av-code', code);
+  const offset = page.events.length;
+  if (invite) {
+    await page.click('dialog[open] form button.av-primary');
+    await response(page, offset, authVerify, 400, 'first login requires an invite');
+    await fill(page, '#av-invite', invite);
+  }
+  await page.click('dialog[open] form button.av-primary');
+  await response(page, offset, authVerify, 200, 'email verification succeeds through the gateway');
+  await wait(page, '!document.querySelector("dialog[open] #email-title")', 'sign-in dialog closes');
+  check(!page.events.slice(offset).some(e => e.pathname === authStart), 'verification started a second email challenge');
+  const cookies = (await page.sessionCookies()).filter(cookie => cookie.name === cookieName);
+  const [cookie] = cookies;
+  check(cookies.length === 1 && cookie.domain === '127.0.0.3' && cookie.secure && cookie.httpOnly &&
+    cookie.sameSite === 'Lax' && cookie.path === '/' && cookie.expires > Date.now() / 1000 &&
+    await page.evaluate('!document.cookie.includes(' + text(cookieName) + ')'), 'browser session cookie policy violated');
+  const call = signed(env, cookie.value);
+  const session = expect(await call('GET', '/api/session'), 200, 'signed-in browser session');
+  sessionFields(session, 30);
+  return { tenant: session.tenant_id, call };
+}
+
+async function configureModel(page) {
+  await clickText(page, '新增', '.model-list button');
+  await fill(page, '.model-form label input:not([type])', serviceName);
+  await select(page, '.model-form select', 'hops');
+  check(await page.evaluate('!document.querySelector(".model-form input[type=url]")'), 'Hops preset exposes a custom endpoint');
+  await fill(page, '.model-form input[type=password]', syntheticKey);
+  let offset = page.events.length;
+  await clickText(page, '保存服务配置');
+  await response(page, offset, '/api/model-services', 201, 'personal service created through the form');
+  await clickText(page, '检查连接');
+  offset = page.events.length;
+  await clickText(page, '确认检查连接');
+  await response(page, offset, /^\/api\/model-services\/ms_[a-f0-9]+\/connection$/, 200, 'synthetic Hops connection check');
+  await wait(page, '(() => {const models = [...document.querySelectorAll(".model-discovery li code")].map(e => e.innerText).sort();'
+    + 'return JSON.stringify(models) === ' + text(text(['claude-fixture', 'gemini-fixture', 'general-fixture', modelName])) + ';})()',
+  'product displays exactly the four synthetic models');
+  await clickText(page, '添加模型');
+  await fill(page, 'form.model-inline-form label:first-child input[required]', modelName);
+  const upstream = 'form.model-inline-form label:nth-child(2) input[required]';
+  await fill(page, upstream, modelName);
+  offset = page.events.length;
+  await clickText(page, '保存模型');
+  await response(page, offset, /^\/api\/model-services\/ms_[a-f0-9]+\/models$/, 201, 'synthetic model saved through the form');
+}
+
+function asNodes(value) {
+  check(Array.isArray(value?.items), 'synthetic account device list shape');
+  return value.items;
+}
+
+async function pairedDevice(context, env, account, handoff, name) {
+  const page = await context.page();
+  try {
+    await page.goto('/?node=pair');
+    await wait(page, 'document.querySelector(".node-pair-input input")?.disabled === false', 'eligible browser pairing form');
+    const code = await handoff('pair', name);
+    await env.audit();
+    check(/^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$/.test(code), 'masked device code has unexpected format');
+    await fill(page, '.node-pair-input input', code);
+    await clickText(page, '核对设备');
+    await wait(page, visible('.node-confirm strong', name), 'browser shows the expected paired client label');
+    check(await page.evaluate('document.querySelector(".node-confirm strong")?.innerText === ' + text(name) +
+      ' && /Windows amd64/.test(document.querySelector(".node-confirm .node-card-heading p")?.innerText)'),
+    'paired device metadata is not the expected Windows client');
+    check(await page.evaluate('document.querySelector(".node-confirm button.primary")?.disabled === true'),
+      'browser pairing approval was enabled before explicit permission');
+    await page.click('.node-confirm input[type=checkbox]');
+    const offset = page.events.length;
+    await clickText(page, '明确授权此节点');
+    await response(page, offset, '/api/nodes/pair/approve', 200, 'browser pairing approval receipt');
+    return await eventually(async () => {
+      const nodes = asNodes(expect(await account.call('GET', '/api/nodes'), 200, 'device enrollment list'));
+      const matches = nodes.filter(node => node.name === name);
+      check(matches.length <= 1, 'duplicate synthetic client label');
+      const [device] = matches;
+      if (device) check(/^node_[a-f0-9]{48}$/.test(device.id) && device.platform === 'windows' && device.arch === 'amd64',
+        'enrolled client has unexpected identity or platform');
+      return device?.id;
+    }, 'paired client enrollment', 35000);
+  } finally {
+    await page.close();
+  }
+}
+
+async function deviceReady(account, id, ready) {
+  await eventually(async () => {
+    const nodes = asNodes(expect(await account.call('GET', '/api/nodes'), 200, 'client device state'));
+    const candidate = nodes.find(node => node.id === id);
+    return candidate?.status?.toLowerCase() === 'online' && Boolean(candidate.capabilities?.includes('chat-history-v1')) === ready;
+  }, ready ? 'client separately enabled storage and reported it online' : 'client online with storage unapproved', 120000);
+}
+
+async function primaryStatus(account, expectedId, status) {
+  await eventually(async () => {
+    const result = await account.call('GET', '/api/chat/primary-device');
+    const primary = expect(result, 200, 'main computer binding status');
+    check(result.headers[primaryHeader.toLowerCase()] === 'required', 'gateway omitted the guarded chat protocol');
+    return primary.node_id === expectedId && primary.status === status;
+  }, 'main computer binding reports ' + status, 120000);
+}
+
+async function choosePrimary(page, account, id, replacing) {
+  await page.front();
+  await page.goto('/dashboard/devices');
+  const beforeSelection = page.events.length;
+  await select(page, '.av-primary-settings select', id);
+  await clickText(page, replacing ? '更换主电脑' : '设为主电脑');
+  await wait(page, visible('.av-primary-settings .av-chat-warning p', '历史仍保留在原电脑'), 'main computer confirmation warning');
+  const offset = page.events.length;
+  check(requestCount(page, '/api/chat/primary-device', 'PUT', beforeSelection) === 0,
+    'selection wrote a binding before confirmation');
+  await clickText(page, '确认指定主电脑');
+  await response(page, offset, '/api/chat/primary-device', 200, 'main computer binding response');
+  check(page.events.slice(offset).filter(e => e.pathname === '/api/chat/primary-device' && e.method === 'PUT').length === 1,
+    'main computer selection must issue one binding update');
+  await primaryStatus(account, id, 'available');
+}
+
+export async function verifyLocalCpuSummaryTask(page, account, nodeId, handoff, deviceName) {
+  await page.front();
+  await page.goto('/dashboard/devices');
+  await wait(page, '!!document.querySelector("#local-tasks textarea") && !document.querySelector("#local-tasks textarea").disabled',
+    'local CPU summary form is ready for online node', 35000);
+  const beforeTasks = expect(await account.call('GET', '/api/nodes/' + nodeId + '/tasks'), 200, 'existing node tasks');
+  const priorIds = new Set((beforeTasks.items ?? []).map(item => item.id));
+  const summaryInput = '收集反馈。整理发版事项。校验节点任务回执一致性。';
+  await fill(page, '#local-tasks textarea', summaryInput);
+  const offset = page.events.length;
+  await clickText(page, '明确分配给此节点', '#local-tasks button[type=submit]');
+  await response(page, offset, '/api/nodes/' + nodeId + '/tasks', 201, 'browser submitted local CPU summary task');
+  const created = await eventually(async () => {
+    const listed = expect(await account.call('GET', '/api/nodes/' + nodeId + '/tasks'), 200, 'poll submitted node task');
+    return (listed.items ?? []).find(item => !priorIds.has(item.id) && item.kind === 'cpu-summary-v1');
+  }, 'newly submitted cpu-summary-v1 task appears in API', 20000);
+  check(/^ntask_[0-9a-f]{48}$/.test(created.id), 'submitted task ID has invalid format');
+  const completed = await eventually(async () => {
+    const listed = expect(await account.call('GET', '/api/nodes/' + nodeId + '/tasks'), 200, 'poll completed node task');
+    const row = (listed.items ?? []).find(item => item.id === created.id);
+    return row?.status === 'SUCCEEDED' ? row : null;
+  }, 'native node claimed and completed cpu-summary-v1 task ' + created.id, 60000);
+  check(typeof completed.result?.summary === 'string' && completed.result.summary.trim().length > 0,
+    'completed cpu-summary-v1 task missing non-empty summary');
+  await wait(page, `(() => {
+    const cards = [...document.querySelectorAll('#local-tasks .node-task')];
+    const card = cards.find(c => c.querySelector('code')?.innerText.trim() === ${text(created.id)});
+    return !!card && card.innerText.includes('已返回结果') &&
+      card.querySelector('pre')?.innerText.trim() === ${text(completed.result.summary.trim())};
+  })()`, 'browser displays exact matching task ID and completed summary', 35000);
+  await handoff('verify-task', deviceName, { taskId: created.id });
+  return { taskId: created.id, summary: completed.result.summary };
+}
+
+async function assistant(page, id, label) {
+  await page.front();
+  await page.goto('/dashboard/chat');
+  await clickText(page, label, 'a[href="/dashboard/chat/' + id + '"]');
+  await wait(page, 'location.pathname === ' + text('/dashboard/chat/' + id) + ' && !!document.querySelector(' + text(composer) + ')',
+    'assistant route and chat composer render');
+}
+
+async function chooseModel(page) {
+  const value = await wait(page, '(() => {const e = document.querySelector(' + text(modelSelect) + ');'
+    + 'const models = e && [...e.options].filter(o => o.value);'
+    + 'return models?.length === 1 && models[0].innerText.includes(' + text(modelName) + ') && models[0].value;})()',
+  'GPT offers exactly the configured synthetic model');
+  await select(page, modelSelect, value);
+  await wait(page, visible('.av-chat-consent-bar, .av-chat-auth-bar', '平台 0 积分'), 'product displays zero platform point disclosure');
+}
+
+function requestCount(page, path, method, offset = 0) {
+  return page.events.slice(offset).filter(e => e.pathname === path && e.method === method).length;
+}
+
+export function assertNoArchiveWrites(page, offset) {
+  check(!page.events.slice(offset).some(e => e.method && e.method !== 'GET' &&
+    (e.pathname === conversationPath || e.pathname.startsWith(conversationPath + '/'))),
+  'temporary or rejected turn issued a history mutation');
+}
+
+async function dispatch(page, prompt) {
+  const offset = page.events.length;
+  await fill(page, composer, prompt);
+  const needsConsent = await page.evaluate('!!document.querySelector(' + text(consent) + ')');
+  if (needsConsent) {
+    check(await page.evaluate('document.querySelector(' + text(consent) + ')?.checked === false && '
+      + 'document.querySelector(' + text(submit) + ')?.disabled === true'), 'new turn can send before fee consent');
+    await page.key('Enter', 2);
+    check(requestCount(page, inferencePath, 'POST', offset) === 0, 'keyboard bypassed fee consent');
+    await page.click(consent);
+  } else {
+    check(await page.evaluate('!!document.querySelector(' + text(authBar) + ')'), 'authorized turn missing active authorization bar');
+  }
+  await page.click(submit);
+  return offset;
+}
+
+export const fixtureReply = turn => '[AetherHub 本机模拟] ' + modelName + ' · 第 ' + turn + ' 轮';
+
+async function expectTranscript(page, turns) {
+  await wait(page, 'JSON.stringify([...document.querySelectorAll(' + text(transcript) + ')].map(e => {'
+    + 'const body = e.querySelector(".chat-content, :scope > p"); return (body ? body.innerText : e.innerText).trim();})) === '
+    + text(text(turns)), 'rendered conversation must contain the exact expected turns in order', 35000);
+}
+
+async function savedReceipt(page, offset, creating) {
+  const appendPath = /^\/api\/chat\/conversations\/[A-Za-z0-9_-]+\/messages$/;
+  if (creating) await response(page, offset, conversationPath, 201, 'main computer conversation creation receipt');
+  const append = await response(page, offset, appendPath, 200, 'main computer append receipt');
+  await wait(page, visible('.av-chat-transcript [role=status]', '主电脑已保存'), 'product displays main computer save acknowledgement', 35000);
+  check(requestCount(page, conversationPath, 'POST', offset) === Number(creating) &&
+    page.events.slice(offset).filter(e => e.method === 'POST' && appendPath.test(e.pathname)).length === 1,
+    'each saved turn needs exactly one append and only a new conversation needs create');
+  return append.pathname.split('/')[4];
+}
+
+async function savedTurn(page, prompt, prior, creating = false) {
+  const offset = await dispatch(page, prompt);
+  await response(page, offset, inferencePath, 200, 'synthetic model completed');
+  const id = await savedReceipt(page, offset, creating);
+  const turns = [...prior, prompt, fixtureReply(prior.length / 2 + 1)];
+  await expectTranscript(page, turns);
+  check(requestCount(page, inferencePath, 'POST', offset) === 1, 'one inference submission per saved turn');
+  return { id, turns };
+}
+
+async function ensureHistoryOpen(page) {
+  if (!await page.evaluate('!!document.querySelector(' + text(history) + ')')) {
+    await clickText(page, '历史', '.av-chat-top-actions button');
+    await wait(page, '!!document.querySelector(' + text(history) + ')', 'history drawer opens');
+  }
+}
+
+async function refreshHistoryDrawer(page) {
+  await ensureHistoryOpen(page);
+  await clickText(page, '刷新', history + ' button');
+}
+
+async function openHistory(page, title, turns) {
+  await ensureHistoryOpen(page);
+  await clickText(page, title, history + ' li button');
+  await expectTranscript(page, turns);
+}
+
+export function assertUnknownOutcome(page, offset, key) {
+  check(/^mi_[a-f0-9]{48}$/.test(key) && requestCount(page, inferencePath, 'POST', offset) === 1 &&
+    requestCount(page, inferencePath + '/' + key, 'GET', offset) === 1,
+  'unknown result must query the original operation once without reposting');
+  assertNoArchiveWrites(page, offset);
+}
+
+async function unknownOutcome(page, turns) {
+  const offset = await dispatch(page, '/fixture-outcome-unknown');
+  await response(page, offset, inferencePath, 502, 'model fixture reported outcome unknown');
+  const key = await wait(page, 'document.querySelector(".av-chat-receipt code")?.innerText', 'original inference operation shown');
+  await wait(page, visible('.av-chat-transcript [role=alert]', '供应商结果未确认'), 'unknown result warning');
+  check(await page.evaluate('document.querySelector(' + text(submit) + ')?.disabled === true'), 'unknown outcome did not lock repeat send');
+  await clickText(page, '只读核对回执');
+  await response(page, offset, inferencePath + '/' + key, 200, 'read-only original inference receipt');
+  await wait(page, visible('.av-chat-receipt [role=status]', '待核实'), 'read-only receipt displays unknown state');
+  await expectTranscript(page, turns);
+  await clickText(page, '清除并继续');
+  check(await page.evaluate('document.querySelector(' + text(composer) + ')?.value === ""'), 'uncertain prompt not cleared by explicit action');
+  assertUnknownOutcome(page, offset, key);
+  return { offset, key };
+}
+
+async function refreshPrimary(page, statusText) {
+  await page.front();
+  if (!await page.evaluate('!!document.querySelector(".av-primary-expand")')) {
+    await page.click('.av-primary-toggle');
+    await wait(page, '!!document.querySelector(".av-primary-expand")', 'primary controls expanded');
+  }
+  await clickText(page, '刷新主电脑', '.av-primary-expand button');
+  await wait(page, visible(availability, statusText), 'assistant shows the current main computer status', 35000);
+}
+
+async function lockedHistory(page, oldPrompt) {
+  await ensureHistoryOpen(page);
+  await wait(page, visible(history + ' [role=status]', '本机历史已锁定'), 'unavailable computer locks history');
+  check(await page.evaluate('!document.querySelector(' + text(history + ' ul') + ') && !document.querySelector(' +
+    text(transcript) + ') && document.querySelector(' + text(composer) + ')?.disabled === true && '
+    + '!document.querySelector(".av-chat-page").innerText.includes(' + text(oldPrompt) + ')'),
+  'locked history still exposes saved content or permits input before temporary opt-in');
+}
+
+async function temporaryTurn(page, prompt) {
+  const offset = page.events.length;
+  await clickText(page, '开启临时聊天');
+  check(await page.evaluate('document.querySelector(' + text(composer) + ')?.disabled === true'),
+    'temporary input enabled before confirmation');
+  await clickText(page, '确认开启临时聊天');
+  await wait(page, visible(availability, '临时聊天'), 'temporary mode status appears');
+  await chooseModel(page);
+  await dispatch(page, prompt);
+  await response(page, offset, inferencePath, 200, 'temporary synthetic inference completed');
+  await expectTranscript(page, [prompt, fixtureReply(1)]);
+  await wait(page, visible('.av-chat-messages small', '仅本页'), 'temporary turns are marked page-only');
+  check(requestCount(page, inferencePath, 'POST', offset) === 1, 'temporary turn repeated the inference request');
+  assertNoArchiveWrites(page, offset);
+  return offset;
+}
+
+function auditBrowser(browser) {
+  const traffic = browser.traffic();
+  check(traffic.forbidden === 0 && traffic.deniedProxy === 0, 'browser attempted traffic outside the approved local gateway');
+}
+
+export async function runBrowserPath(env, browser, { handoff, scenario = 'full', includeReplacement = true }) {
+  const one = await browser.context();
+  const two = await browser.context();
+  try {
+    const a = await one.page();
+    let b = await two.page();
+    const operator = await operatorLogin(env);
+    const { code: invite } = await issueInvite(operator);
+    expect(await operator.call('DELETE', '/api/session'), 204, 'operator session revoked after issuing invite');
+    const first = await login(env, a, invite);
+    await configureModel(a);
+    console.log('PASS Web invited registration and synthetic Hops configuration');
+
+    const main = await pairedDevice(one, env, first, handoff, firstDevice);
+    await handoff('without-consent', firstDevice);
+    await env.audit();
+    await deviceReady(first, main, false);
+    await a.front();
+    await a.goto('/dashboard/devices');
+    await wait(a, visible('.av-primary-settings [role=status]', '尚未指定主电脑'), 'browser shows unbound main computer');
+    check(await a.evaluate('document.querySelector(".av-primary-settings select")?.options.length === 1'),
+      'device without client storage consent appeared as an eligible main computer');
+    await handoff('enable', firstDevice);
+    await env.audit();
+    await deviceReady(first, main, true);
+    await choosePrimary(a, first, main, false);
+    console.log('PASS Web authorized a paired Windows client only after its separate storage consent');
+
+    const cpuTask = await verifyLocalCpuSummaryTask(a, first, main, handoff, firstDevice);
+    console.log('PASS browser-initiated cpu-summary-v1 task matched node claim/receipt and browser result (' + cpuTask.taskId + ')');
+
+    await assistant(a, 'gpt', 'GPT');
+    await chooseModel(a);
+    const title = 'QA-A-' + token().slice(0, 12);
+    const round1 = await savedTurn(a, title, [], true);
+    const round2 = await savedTurn(a, 'QA-B-' + token().slice(0, 12), round1.turns);
+    check(round1.id === round2.id, 'second saved turn created or changed the conversation');
+    const second = await login(env, b);
+    check(second.tenant === first.tenant, 'second context did not restore the same account');
+    await assistant(b, 'gpt', 'GPT');
+    await openHistory(b, title, round2.turns);
+    await chooseModel(b);
+    const round3 = await savedTurn(b, 'QA-C-' + token().slice(0, 12), round2.turns);
+    check(round3.id === round2.id, 'cross-browser continuation changed the saved conversation');
+    await b.goto('/dashboard/account');
+    const logout = b.events.length;
+    await clickText(b, '退出登录');
+    await response(b, logout, '/api/session', 204, 'browser logout revoked its session');
+    expect(await second.call('GET', '/api/session'), 401, 'prior browser session after logout');
+    await b.close();
+    b = await two.page();
+    const restored = await login(env, b);
+    check(restored.tenant === first.tenant, 'email re-login returned a different account');
+    await assistant(b, 'gpt', 'GPT');
+    await openHistory(b, title, round3.turns);
+    console.log('PASS two independent browser contexts saved, recovered, re-authenticated and continued the same conversation');
+
+    // Native node process restart recovery proof
+    const restartInfo = await handoff('restart', firstDevice);
+    await env.audit();
+    if (restartInfo?.oldPid && restartInfo?.newPid) {
+      check(restartInfo.oldPid !== restartInfo.newPid, 'native restart must spawn a fresh process PID');
+    }
+    await primaryStatus(restored, main, 'available');
+    await refreshPrimary(b, '聊天存储可用');
+    await refreshHistoryDrawer(b);
+    await openHistory(b, title, round3.turns);
+    console.log('PASS native Windows node process restart recovered persisted conversation history');
+
+    if (scenario === 'full') {
+      await a.front();
+      await refreshHistoryDrawer(a);
+      await openHistory(a, title, round3.turns);
+      await chooseModel(a);
+      const unknown = await unknownOutcome(a, round3.turns);
+      console.log('PASS unknown inference outcome was queried read-only using its original operation');
+
+      await handoff('pause', firstDevice);
+      await env.audit();
+      await primaryStatus(first, main, 'paused');
+      await refreshPrimary(a, '主电脑已暂停');
+      await lockedHistory(a, title);
+      await handoff('enable', firstDevice);
+      await env.audit();
+      await primaryStatus(first, main, 'available');
+      await refreshPrimary(a, '聊天存储可用');
+      await openHistory(a, title, round3.turns);
+
+      await handoff('disconnect', firstDevice);
+      await env.audit();
+      await primaryStatus(first, main, 'offline');
+      await refreshPrimary(a, '主电脑离线');
+      await lockedHistory(a, title);
+      await refreshPrimary(b, '主电脑离线');
+      await lockedHistory(b, title);
+      const abandoned = 'QA-D-' + token().slice(0, 12);
+      const retained = 'QA-E-' + token().slice(0, 12);
+      await a.front();
+      const abandonedOffset = await temporaryTurn(a, abandoned);
+      await b.front();
+      const retainedOffset = await temporaryTurn(b, retained);
+      check(!await b.evaluate(visible('.av-chat-transcript', '保存本页对话到主电脑')), 'offline chat offered manual save');
+      assertNoArchiveWrites(a, abandonedOffset);
+      await a.close();
+
+      await handoff('enable', firstDevice);
+      await env.audit();
+      await primaryStatus(restored, main, 'available');
+      await refreshPrimary(b, '聊天存储可用');
+      await wait(b, visible('.av-chat-transcript button', '保存本页对话到主电脑'), 'recovered client offers manual save');
+      const reader = await one.page();
+      await assistant(reader, 'gpt', 'GPT');
+      await openHistory(reader, title, round3.turns);
+      check(!await reader.evaluate(visible(history, abandoned)) && !await reader.evaluate(visible(history, retained)),
+        'temporary history was visible to another browser before manual save');
+      await b.front();
+      await clickText(b, '保存本页对话到主电脑');
+      assertNoArchiveWrites(b, retainedOffset);
+      const saveOffset = b.events.length;
+      await clickText(b, '确认保存');
+      const manual = await savedReceipt(b, saveOffset, true);
+      check(manual !== round3.id && requestCount(b, inferencePath, 'POST', retainedOffset) === 1,
+        'temporary save overwrote saved history or repeated inference');
+      await reader.front();
+      await refreshHistoryDrawer(reader);
+      await openHistory(reader, retained, [retained, fixtureReply(1)]);
+      check(!await reader.evaluate(visible(history, abandoned)), 'closed temporary conversation reached persisted history');
+      await assistant(reader, 'gemini', 'Gemini');
+      await ensureHistoryOpen(reader);
+      await wait(reader, visible(history, '此助手在主电脑上还没有会话记录。'), 'assistant histories remain separate');
+      check(!await reader.evaluate(visible(history, title)) && !await reader.evaluate(visible(history, retained)),
+        'GPT content leaked into another assistant history');
+      await assistant(reader, 'gpt', 'GPT');
+      await openHistory(reader, title, round3.turns);
+      assertUnknownOutcome(a, unknown.offset, unknown.key);
+      console.log('PASS pause and disconnect locked history, temporary chats remained isolated and restore required explicit save');
+
+      if (includeReplacement) {
+        const replacement = await pairedDevice(two, env, restored, handoff, secondDevice);
+        check(replacement !== main, 'replacement must be a separate paired client');
+        await handoff('enable', secondDevice);
+        await env.audit();
+        await deviceReady(restored, replacement, true);
+        await choosePrimary(b, restored, replacement, true);
+        await refreshPrimary(reader, '聊天存储可用');
+        await ensureHistoryOpen(reader);
+        await wait(reader, visible(history, '此助手在主电脑上还没有会话记录。'), 'replacement computer has independent saved history');
+        check(!await reader.evaluate(visible('.av-chat-page', title)) && !await reader.evaluate(visible('.av-chat-page', retained)) &&
+          !await reader.evaluate('!!document.querySelector(' + text(transcript) + ')'), 'previous machine content remained visible after replacement');
+        const old = await first.call('GET', conversationPath + '/' + round3.id + '?assistant=gpt', { [primaryHeader]: main });
+        expect(old, 409, 'old main computer guard rejected after replacement', 'chat_primary_changed');
+        await choosePrimary(b, restored, main, true);
+        await refreshPrimary(reader, '聊天存储可用');
+        await openHistory(reader, title, round3.turns);
+        console.log('PASS replacement refused prior computer access; reselecting the original recovered its saved copy');
+      }
+    }
+    const wallet = expect(await first.call('GET', '/api/wallet'), 200, 'zero-fee synthetic model wallet');
+    check(wallet.balance_points === 30 && wallet.available_points === 30 && wallet.held_points === 0,
+      'synthetic model changed the platform wallet');
+  } finally {
+    await Promise.allSettled([one.dispose(), two.dispose()]);
+    auditBrowser(browser);
+  }
+}
+
+// Parse native node stdout/stderr lines for real CPU task claim & receipt IDs (never logs secrets or chat bodies).
+export function parseNodeTaskLog(lines, expectedTaskId) {
+  let claimed = false;
+  let receipt = false;
+  for (const line of lines) {
+    if (line.includes('CPU task claimed') && line.includes(expectedTaskId)) claimed = true;
+    if (line.includes('CPU task receipt') && line.includes(expectedTaskId)) receipt = true;
+  }
+  return { claimed, receipt };
+}
+
+async function verifyNodeExecutable(exePath) {
+  check(typeof exePath === 'string' && exePath.length > 0, 'native node executable path required (--node-exe)');
+  const resolved = resolve(exePath);
+  const info = await lstat(resolved).catch(() => null);
+  check(info?.isFile() && !info.isSymbolicLink() && info.size > 0, 'native node executable missing or symlink');
+  const real = await realpath(resolved);
+  check(process.platform === 'win32' ? real.toLowerCase() === resolved.toLowerCase() : real === resolved,
+    'native node executable path must not redirect');
+  const sha256 = createHash('sha256').update(await readFile(resolved)).digest('hex');
+  return { path: resolved, sha256 };
+}
+
+export async function createNativeNodeHandoff({ nodeExe, secondNodeExe }) {
+  const primaryBin = await verifyNodeExecutable(nodeExe);
+  const secondaryBin = secondNodeExe ? await verifyNodeExecutable(secondNodeExe) : null;
+  console.log('INFO native node exe SHA-256: ' + primaryBin.sha256);
+  const running = new Map(); // deviceName -> { child, pid, logs: string[] }
+
+  function binFor(name) {
+    if (name === secondDevice) {
+      check(secondaryBin, 'second device requires --second-node-exe with an isolated Windows profile');
+      return secondaryBin.path;
+    }
+    return primaryBin.path;
+  }
+
+  async function stopChild(name) {
+    const entry = running.get(name);
+    if (!entry) return null;
+    running.delete(name);
+    const oldPid = entry.pid;
+    if (entry.child.exitCode === null) {
+      entry.child.kill();
+      await Promise.race([
+        new Promise(r => entry.child.once('exit', r)),
+        sleep(8000),
+      ]);
+    }
+    return oldPid;
+  }
+
+  function startRunner(name, args) {
+    const child = spawn(binFor(name), args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const logs = [];
+    const collect = chunk => {
+      for (const line of chunk.toString('utf8').split(/\r?\n/)) {
+        if (line.includes('CPU task claimed') || line.includes('CPU task receipt')) {
+          logs.push(line.trim());
+        }
+      }
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    const entry = { child, pid: child.pid, logs };
+    running.set(name, entry);
+    return entry;
+  }
+
+  async function handoff(action, name, payload = {}) {
+    if (action === 'pair') {
+      await stopChild(name);
+      const child = spawn(binFor(name), ['pair', '--name', name], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let buffer = '';
+      const code = await new Promise((accept, reject) => {
+        const timer = setTimeout(() => reject(new Error('native node pair timed out waiting for user code')), 25000);
+        const scan = chunk => {
+          buffer += chunk.toString('utf8');
+          const match = /\b([A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5})\b/.exec(buffer);
+          if (match) {
+            clearTimeout(timer);
+            accept(match[1]);
+          }
+        };
+        child.stdout.on('data', scan);
+        child.stderr.on('data', scan);
+        child.once('exit', status => {
+          clearTimeout(timer);
+          reject(new Error('native node pair exited early with code ' + status));
+        });
+      });
+      running.set(name, { child, pid: child.pid, logs: [] });
+      return code;
+    }
+    if (action === 'without-consent') {
+      await stopChild(name);
+      const entry = startRunner(name, ['run', '--cpu-only']);
+      console.log('INFO native node started (--cpu-only) PID ' + entry.pid);
+      return { pid: entry.pid };
+    }
+    if (action === 'enable') {
+      await stopChild(name);
+      const entry = startRunner(name, ['run', '--cpu-only', '--chat-history']);
+      console.log('INFO native node started (--cpu-only --chat-history) PID ' + entry.pid);
+      return { pid: entry.pid };
+    }
+    if (action === 'pause' || action === 'disconnect') {
+      const oldPid = await stopChild(name);
+      console.log('INFO native node stopped (' + action + ') PID ' + oldPid);
+      return { oldPid };
+    }
+    if (action === 'restart') {
+      const oldPid = await stopChild(name);
+      await sleep(1000);
+      const entry = startRunner(name, ['run', '--cpu-only', '--chat-history']);
+      console.log('INFO native node restarted: old PID ' + oldPid + ' -> new PID ' + entry.pid);
+      return { oldPid, newPid: entry.pid };
+    }
+    if (action === 'verify-task') {
+      const entry = running.get(name);
+      check(entry, 'native node must be running to verify CPU task logs');
+      const taskId = payload.taskId;
+      check(typeof taskId === 'string' && taskId.length > 0, 'verify-task requires taskId');
+      await eventually(() => {
+        const parsed = parseNodeTaskLog(entry.logs, taskId);
+        return parsed.claimed && parsed.receipt;
+      }, 'native node logs confirm CPU task claimed and receipt for ' + taskId, 15000);
+      return { verified: true, taskId };
+    }
+    throw new Error('unsupported native node handoff action: ' + action);
+  }
+
+  async function dispose() {
+    for (const name of [...running.keys()]) {
+      await stopChild(name);
+    }
+  }
+
+  return { handoff, dispose, primarySha256: primaryBin.sha256 };
+}
+
+function parseCliArgs(args) {
+  const opts = { scenario: 'full', instance: '', nodeExe: '', secondNodeExe: '' };
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    const value = args[i + 1];
+    if (flag === '--instance' && value) { opts.instance = value; i++; }
+    else if (flag === '--node-exe' && value) { opts.nodeExe = value; i++; }
+    else if (flag === '--second-node-exe' && value) { opts.secondNodeExe = value; i++; }
+    else if (flag === '--scenario' && (value === 'basic' || value === 'full')) { opts.scenario = value; i++; }
+    else check(false, 'usage: node path-b-browser.mjs --instance MARKER --node-exe PATH [--scenario basic|full] [--second-node-exe PATH]');
+  }
+  check(opts.instance && opts.nodeExe,
+    'usage: node path-b-browser.mjs --instance MARKER --node-exe PATH [--scenario basic|full] [--second-node-exe PATH]');
+  return opts;
+}
+
+async function main() {
+  checkPrivacyEnvironment();
+  const opts = parseCliArgs(process.argv.slice(2));
+  const env = await modelEnvironment(approvedMarker(opts.instance));
+  const driver = await createNativeNodeHandoff({
+    nodeExe: opts.nodeExe,
+    secondNodeExe: opts.secondNodeExe || undefined,
+  });
+  let browser;
+  try {
+    browser = await launch(env, { modelFixture: true });
+    await runBrowserPath(env, browser, {
+      handoff: driver.handoff,
+      scenario: opts.scenario,
+      includeReplacement: Boolean(opts.secondNodeExe),
+    });
+    console.log('PASS Path B browser + native Windows node verification completed');
+  } finally {
+    await driver.dispose();
+    if (browser) await browser.close();
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  await main().catch(safeFailure);
+}

@@ -30,7 +30,7 @@ const fixtureHost = "api.k1kn.com"
 
 func fixturePolicy(t *testing.T) *EgressPolicy {
 	t.Helper()
-	p, err := ParseEgressPolicy(ApprovedPresetPolicyVersion, "k1kn,openai,deepseek", "43.142.18.248/32")
+	p, err := ParseEgressPolicy(ApprovedPresetPolicyVersion, "k1kn,openai,deepseek,gemini,hops", "43.142.18.248/32")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func requireCode(t *testing.T, err error, code string) {
 }
 
 func TestEndpointPolicy(t *testing.T) {
-	want := map[string]string{"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com", "hops": "https://hopsapi.com/v1", "k1kn": "https://api.k1kn.com/openai/v1"}
+	want := map[string]string{"openai": "https://api.openai.com/v1", "gemini": "https://generativelanguage.googleapis.com/v1beta", "deepseek": "https://api.deepseek.com", "hops": "https://hopsapi.com/v1", "k1kn": "https://api.k1kn.com/openai/v1"}
 	for preset, canonical := range want {
 		for _, s := range []string{"", canonical} {
 			if got, e := ValidateEndpoint(preset, s); e != nil || got != canonical {
@@ -120,7 +120,7 @@ func newFixture(t *testing.T, handler http.HandlerFunc) (*Client, *atomic.Int32)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certT := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{fixtureHost, "api.openai.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	certT := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{fixtureHost, "api.openai.com", "generativelanguage.googleapis.com", "hopsapi.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, certT, certT, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +142,8 @@ func newFixture(t *testing.T, handler http.HandlerFunc) (*Client, *atomic.Int32)
 	}
 	c.roots = roots
 	c.lookup = func(_ context.Context, network, host string) ([]netip.Addr, error) {
-		if network != "ip" || !(host == fixtureHost+"." || host == "api.deepseek.com." || host == "api.openai.com.") {
+		if network != "ip" || !(host == fixtureHost+"." || host == "api.deepseek.com." || host == "api.openai.com." ||
+			host == "generativelanguage.googleapis.com." || host == "hopsapi.com.") {
 			return nil, errors.New("unexpected fixture DNS")
 		}
 		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil

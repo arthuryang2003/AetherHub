@@ -27,7 +27,7 @@ const (
 	maxText         = 64 << 10
 	maxModels       = 512
 	maxOutputTokens = 4096
-	requestTimeout  = 20 * time.Second
+	requestTimeout  = 90 * time.Second
 )
 
 // Error is safe to return/log as a code. It intentionally does not unwrap any
@@ -55,6 +55,7 @@ type ChatRequest struct {
 	Model           string
 	Messages        []Message
 	MaxOutputTokens int
+	PlatformBilling bool
 }
 type Usage struct {
 	InputTokens  int `json:"input_tokens"`
@@ -144,6 +145,14 @@ func validModel(model string) bool {
 	return true
 }
 
+// ValidTextModelID checks a provider's identifier syntax without contacting it.
+func ValidTextModelID(preset, model string) bool {
+	if preset == "gemini" {
+		return geminiModelID(model) != ""
+	}
+	return validModel(model)
+}
+
 func (c *Client) transport(ctx context.Context, cfg Endpoint, method, suffix string, payload []byte) ([]byte, error) {
 	base, err := ValidateEndpoint(cfg.Preset, cfg.BaseURL)
 	if err != nil || !validKey(cfg.APIKey) {
@@ -171,7 +180,11 @@ func (c *Client) transport(ctx context.Context, cfg Endpoint, method, suffix str
 	request.GetBody = nil // do not authorize a body replay
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Accept-Encoding", "identity")
-	request.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	if cfg.Preset == "gemini" {
+		request.Header.Set("x-goog-api-key", cfg.APIKey)
+	} else {
+		request.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+	}
 	request.Header.Set("User-Agent", "AetherHub-Model-Service/1")
 	if method == http.MethodPost {
 		request.Header.Set("Content-Type", "application/json")
@@ -186,7 +199,7 @@ func (c *Client) transport(ctx context.Context, cfg Endpoint, method, suffix str
 		DisableKeepAlives:      true,
 		DisableCompression:     true,
 		TLSHandshakeTimeout:    5 * time.Second,
-		ResponseHeaderTimeout:  12 * time.Second,
+		ResponseHeaderTimeout:  80 * time.Second,
 		MaxResponseHeaderBytes: 16 << 10,
 	}
 	defer tr.CloseIdleConnections()
@@ -204,7 +217,8 @@ func (c *Client) transport(ctx context.Context, cfg Endpoint, method, suffix str
 		return nil, errCode("provider_rate_limited")
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return nil, errCode("provider_redirect")
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
+	case resp.StatusCode == 400 || resp.StatusCode == 402 || resp.StatusCode == 404 ||
+		resp.StatusCode == 413 || resp.StatusCode == 422:
 		return nil, errCode("provider_rejected")
 	default:
 		return nil, errCode("provider_unavailable")
@@ -242,9 +256,16 @@ func transportError(err error) error {
 // response/details are exposed. Return only actual validated model identifiers.
 func (c *Client) Check(ctx context.Context, cfg Endpoint) (Connection, error) {
 	start := time.Now()
-	data, err := c.transport(ctx, cfg, http.MethodGet, "/models", nil)
+	path := "/models"
+	if cfg.Preset == "hops" {
+		path += "?protocol=openai-completions"
+	}
+	data, err := c.transport(ctx, cfg, http.MethodGet, path, nil)
 	if err != nil {
 		return Connection{}, err
+	}
+	if cfg.Preset == "gemini" {
+		return geminiModels(data, cfg.APIKey, start)
 	}
 	var wire struct {
 		Data *[]struct {
@@ -270,6 +291,9 @@ func (c *Client) Check(ctx context.Context, cfg Endpoint) (Connection, error) {
 }
 
 func (c *Client) CheckModel(ctx context.Context, cfg Endpoint, model string) error {
+	if cfg.Preset == "gemini" {
+		model = geminiModelID(model)
+	}
 	if !validModel(model) {
 		return errCode("provider_invalid")
 	}
@@ -298,6 +322,9 @@ func (c *Client) Chat(ctx context.Context, cfg Endpoint, in ChatRequest) (ChatRe
 	if in.Messages[len(in.Messages)-1].Role != "user" {
 		return ChatResponse{}, errCode("provider_invalid")
 	}
+	if cfg.Preset == "gemini" {
+		return c.geminiChat(ctx, cfg, in)
+	}
 	body := struct {
 		Model               string    `json:"model"`
 		Messages            []Message `json:"messages"`
@@ -311,7 +338,7 @@ func (c *Client) Chat(ctx context.Context, cfg Endpoint, in ChatRequest) (ChatRe
 		body.MaxTokens = in.MaxOutputTokens
 	}
 	payload, err := json.Marshal(body)
-	if err != nil || len(payload) > 256<<10 {
+	if err != nil || len(payload) > 400<<10 {
 		return ChatResponse{}, errCode("provider_invalid")
 	}
 	data, err := c.transport(ctx, cfg, http.MethodPost, "/chat/completions", payload)
@@ -329,11 +356,7 @@ func (c *Client) Chat(ctx context.Context, cfg Endpoint, in ChatRequest) (ChatRe
 				FunctionCall *json.RawMessage  `json:"function_call"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage *struct {
-			Input  *int `json:"prompt_tokens"`
-			Output *int `json:"completion_tokens"`
-			Total  *int `json:"total_tokens"`
-		} `json:"usage"`
+		Usage json.RawMessage `json:"usage"`
 	}
 	if !strictResponse(data, &wire) || len(wire.Choices) != 1 {
 		return ChatResponse{}, errCode("provider_bad_response")
@@ -344,8 +367,19 @@ func (c *Client) Chat(ctx context.Context, cfg Endpoint, in ChatRequest) (ChatRe
 		return ChatResponse{}, errCode("provider_bad_response")
 	}
 	out := ChatResponse{Text: msg.Content, FinishReason: choice.FinishReason}
-	if u := wire.Usage; u != nil {
-		if u.Input == nil || u.Output == nil || u.Total == nil || *u.Input < 0 || *u.Input > 1_000_000 || *u.Output < 0 || *u.Output > in.MaxOutputTokens || *u.Total != *u.Input+*u.Output {
+	if len(wire.Usage) != 0 && string(wire.Usage) != "null" {
+		var u struct {
+			Input  *int `json:"prompt_tokens"`
+			Output *int `json:"completion_tokens"`
+			Total  *int `json:"total_tokens"`
+		}
+		if !strictResponse(wire.Usage, &u) || u.Input == nil || u.Output == nil || u.Total == nil ||
+			*u.Input < 0 || *u.Input > 1_000_000 || *u.Output < 0 || *u.Output > in.MaxOutputTokens || *u.Total != *u.Input+*u.Output {
+			// The reviewed text APIs can report a valid reply without coherent
+			// usage. BYOK may return that reply, while billing requires usage.
+			if cfg.Preset == "openai" || cfg.Preset == "hops" {
+				return out, nil
+			}
 			return ChatResponse{}, errCode("provider_bad_response")
 		}
 		out.Usage = &Usage{InputTokens: *u.Input, OutputTokens: *u.Output, TotalTokens: *u.Total}

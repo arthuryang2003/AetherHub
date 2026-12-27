@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.exceptions import HTTPException
 
-from logic import CATALOG, clean_text, generic_copy, github_path, metadata_draft, recommend
+from logic import CATALOG, clean_text, generic_copy, github_path, metadata_draft, recommend, recommend_visible
 from k1kn import POINTS_PER_CALL, complete_native
 from upstream import Settings, UpstreamError, github_repository
 from workflows import WORKFLOWS
@@ -38,6 +38,7 @@ class CatalogEntry(BaseModel):
 class RecommendInput(InputModel):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
     catalog: Optional[list[CatalogEntry]] = Field(default=None, max_length=50)
+    response_format: Literal["legacy", "candidates"] = "legacy"
 
 
 class AnalyzeInput(InputModel):
@@ -156,8 +157,11 @@ def create_app(settings: Optional[Settings] = None, transport: Optional[httpx.As
     @service.post("/recommend")
     async def recommendation(payload: RecommendInput):
         catalog = [entry.model_dump() for entry in payload.catalog] if payload.catalog is not None else list(CATALOG)
+        query = redact(payload.query, config)
+        if payload.response_format == "candidates":
+            return recommend_visible(query, catalog if payload.catalog is not None else [])
         try:
-            return recommend(redact(payload.query, config), catalog)
+            return recommend(query, catalog)
         except ValueError:
             return error(409, "catalog_unavailable", "当前目录中没有可推荐的应用。")
 

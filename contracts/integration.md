@@ -42,6 +42,26 @@
 
 状态为 `PENDING`、`PREPARING`、`RUNNING`、`STOPPING`、`STOPPED`、`SUCCEEDED`、`FAILED`、`RECONCILING`。已结算任务的冻结额等于实际扣减加退余。
 
+## 2.0 邮箱会话与任务历史
+
+`email-cookie` 使用同源 `__Host-aetherhub_session`，带 `Secure`、`HttpOnly`、`SameSite=Lax`、`Path=/`。写请求须携带唯一且匹配配置的 HTTPS Origin。浏览器模型、节点管理和媒体接口使用该会话，机器路由拒绝浏览器 Cookie，并按操作使用设备凭据及租约。
+
+| 方法与路径（加 `/api`） | 请求及结果 |
+|---|---|
+| POST /auth/email/start | `{"email":"alex@example.test"}` → 202 `{"challenge_id":"ech_…","expires_in":600,"resend_after":60,"delivery":"accepted"}`。超时时 `delivery:"unknown"`，保留挑战与冷却。明确失败为 503 `email_unavailable`，限流为 429 `email_rate_limited` 加 `Retry-After`。关闭注册时仅向已绑定邮箱发信，统一返回 202 与 `delivery:"accepted"`。 |
+| POST /auth/email/verify | `{"challenge_id":"ech_…","email":"alex@example.test","code":"012345","invite_code":"inv_…"}` → 200 会话及 `new_account`。首次建号须开放注册并核销有效邀请码，同事务赠送 30 点。既有身份免填邀请码，提交了也不消耗。正确邮箱码对应的邀请码缺失、无效、过期或已用时返回 400 `invite_required` 或 `invalid_invite`，可在原验证码有效期内限速补填。验证码自身错误或失效为 400 `invalid_code` / `code_expired`，已核销为 409 `challenge_used`。 |
+| POST /owner/invites | 开放注册时，配置的管理员用同源会话提交 `{}`，201 返回 `{code,expires_at}`。邀请码有效期 24 小时，只可注册一次。 |
+| GET /session / POST /session/refresh / DELETE /session | 读取和空请求体续期均返回含 `expires_at` 的会话。续期复用凭据并同步媒体到期时间，注销返回 204。 |
+| POST /assist/recommend | `{"query":"数字人试播"}` → 200 `{"match":"exact","candidates":[{"app_id":"livetalking","reason":"适合数字人试播","prefill":{"product":"","script":""}}]}`。最多三个候选，`none` 返回空数组，上游异常为 503 `recommendation_unavailable`。 |
+| GET /runs?limit=20&cursor=… | 返回 `{"items":[...],"next_cursor":null}`。有下一页时返回账户绑定的字符串游标，按 `updated_at` 降序和 `id` 升序排列。无效游标或参数为 400 `invalid_pagination`。 |
+| GET /runs/{id} / GET /runs/by-idempotency-key | 直接返回任务对象及原始 `config`，已有输出时带 `result`。找回提交时在 `Idempotency-Key` 请求头发送提交时的原键，找不到或属于另一账号时返回 404。查询不会执行任务或扣点。 |
+
+商品文案、CSV 数据洞察、知识检索摘要均用 `mode:"copy"`、`permissions:[]` 和 `budget_points:0`，零积分账户也可提交。新任务零冻结、零扣款。旧客户端合法正预算仍可提交，新任务的返回预算统一为零。详见 [2.0 对接契约](aetherhub-2.0-core.md)。
+
+2.0 的 `GET /capabilities` 返回 `invite_required:true` 和 `registration_available:false`，`public_registration_available` 表示是否开放邀请注册。上节的密码登录、未分页历史、单候选推荐和平台聊天属于旧会话模式。2.0 的主电脑绑定与按助手分隔的会话操作见[主电脑聊天存储](chat-history-v1.md)。
+
+2.0 的 `GET /node/downloads` 返回 `{"downloads":[],"internal_test_only":true}`。具备内测资格的登录账号通过 `GET /nodes/capabilities` 读取带 `channel:"internal-test"` 的发布信息。条款、同意和取包逐次校验资格。未登录为 401，账号不具备资格为 404。独立未签名 CUDA 仍须单独确认风险。
+
 ## 内部调用与窗口消息
 
 Core 访问固定助手地址 `/recommend`、`/analyze`、`/script`、`/workflow`；`/workflow` 接收 `{app_id,product,prompt}`。Studio 内部服务使用 `X-Runtime-Secret`，提供 `GET /internal/runtime` 与 `POST /internal/runs/{id}/{offer,speak,interrupt,stop}`。停止返回 `{released,released_at?}`，时间仅表示可证实的回收时间。Core 不向内部和外部服务转发浏览器 Cookie，也不接收客户端提供的服务地址。

@@ -71,13 +71,40 @@ func windowsConsentForRelease(r *http.Request, tester bool) (windowsConsentInput
 }
 
 func (a *API) downloadableWindows(c *gin.Context) (nodeArtifact, *PGStore, error) {
-	v, ok := a.NodeDownloads["windows"]
-	pg, durable := a.Engine.Store.(*PGStore)
-	if !a.PublicBearer || !ok || !durable || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery ||
-		v.View.TermsVersion == "" || len(v.terms) == 0 || (v.View.cuda() && a.NodeGPUSuspended) {
+	v, pg, ok := a.activeWindowsDownload()
+	if !ok || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
 		return nodeArtifact{}, nil, missing()
 	}
 	return v, pg, nil
+}
+
+func (a *API) internalWindowsEligible(c *gin.Context, s *State) bool {
+	user := c.GetString(usernameKey)
+	if member, ok := s.Registered[user]; ok && member.Tenant == tenantOf(c) &&
+		member.RevokedAt.IsZero() && member.CredentialVersion > 0 && (member.EmailInviteAccepted || member.SelfRegistered) {
+		// SelfRegistered identifies grandfathered email accounts that already
+		// had download access in the isolated 2.0 namespace.
+		return true
+	}
+	if a.PrivateAccounts == nil {
+		return false
+	}
+	_, fileAccount := a.PrivateAccounts.users[user]
+	return fileAccount && a.nodeOperator(c, s)
+}
+
+func (a *API) checkWindowsDownloadActor(c *gin.Context, s *State, release nodeDownloadView) error {
+	if err := a.checkStoredActor(c, s); err != nil {
+		return err
+	}
+	if a.emailMode() {
+		if !a.internalWindowsEligible(c, s) {
+			return missing()
+		}
+	} else if release.Profile == windowsTestProfile && !a.nodeOperator(c, s) {
+		return missing()
+	}
+	return nil
 }
 
 // The namespace lock shared with session changes makes acceptance/admission
@@ -94,11 +121,8 @@ func (a *API) windowsDownloadAdmission(c *gin.Context, pg *PGStore, artifact nod
 		if err != nil {
 			return err
 		}
-		if err := a.checkStoredActor(c, state); err != nil {
+		if err := a.checkWindowsDownloadActor(c, state, view); err != nil {
 			return err
-		}
-		if view.Profile == windowsTestProfile && !a.nodeOperator(c, state) {
-			return missing()
 		}
 		args := []any{ns, c.GetString(usernameKey), tenantOf(c), view.Version, view.SHA256, view.TermsVersion, view.TermsSHA256, view.ManifestSHA256}
 		if accept {
@@ -123,13 +147,7 @@ func (a *API) windowsTerms(c *gin.Context) {
 	v, _, err := a.downloadableWindows(c)
 	if err == nil {
 		err = a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
-			if err := a.checkStoredActor(c, s); err != nil {
-				return err
-			}
-			if v.View.Profile == windowsTestProfile && !a.nodeOperator(c, s) {
-				return missing()
-			}
-			return nil
+			return a.checkWindowsDownloadActor(c, s, v.View)
 		})
 	}
 	if err != nil {
@@ -141,6 +159,11 @@ func (a *API) windowsTerms(c *gin.Context) {
 
 func (a *API) windowsConsent(c *gin.Context) {
 	v, pg, err := a.downloadableWindows(c)
+	if err == nil && a.emailMode() {
+		err = pg.Read(c.Request.Context(), func(s *State) error {
+			return a.checkWindowsDownloadActor(c, s, v.View)
+		})
+	}
 	if err != nil {
 		respondError(c, err)
 		return

@@ -1,10 +1,20 @@
-# AetherHub｜个人 BYOK 文字推理
+# AetherHub｜统一文字推理
 
-- `POST /api/model-inference` 接受 `{purpose,model_service:{scope:"personal",service_id,model_id,revision},consent:true,idempotency_key,messages:[{role,content}]}`；支持 `chat`、`copy`、`livetalking_text`。Chat 1–9 条，从 `user` 开始并结束、交替 `assistant`；其余恰好一条 `user`。每条最多 4000 UTF-8 字节，合计最多 12000。Core 只加对应固定系统指令，无工具、流式、检索、文件、音视频、节点操作。注册服务、当前会话和修订必须吻合，不读取默认项。台词只是可选文本草稿，不会自动播报。
-- 管理页 `/api/model-services/:id/test` 独立使用 `model_id,revision,consent:true,idempotency_key,text`，共享同一费率风险提示、身份/修订、幂等和收据机制。用户确认供应商可能独立收费并接收要发送的文字；平台钱包不扣点。只用个人登记的密钥，不转发密钥给浏览器、其他供应商或 Node。
-- `idempotency_key` 是 `mi_` + 12 个小写十六进制 Unix 毫秒字符 + 18 个随机字节的 36 个小写十六进制字符。不要自动重发，不要在一次操作的结果不明时重新生成键；使用 `GET /api/model-inference/:key` 只读查看。键最迟在创建后 24 小时内首次提交，容忍最多 5 分钟预先时钟偏差；过期永远不能新受理，即使历史行已清理。
-- 200 对象 `{text,usage?,wallet_points_charged:0}`，`usage` 如存在为 `{input_tokens,output_tokens,total_tokens,source:"provider_reported"}`。它不是财务收据。查询返回 `{status:"pending"|"confirmed"|"unknown",usage?,wallet_points_charged:0}`；不会重放生成文字。`404` 包括无记录、不属于本人/租户、已清理。`confirmed` 只表示观察到并记录了有效供应商回复，可能因客户端断线、账号撤销或配置更新没有展示正文。`unknown` 不可解读为未发送、未执行或未收费。409 版本不匹配或重复、429 限流、502 结果未知、503 禁用/存储暂不可用；任何可能已受理的情况不重发。
-- PostgreSQL 加量迁移 00009 单独保存受理键摘要、账户/租户、服务/模型和修订、用途、时间、终态、有效自报计数。无提示词、生成文本、原始键、密钥、认证头或供应商地址；既有聊天历史和运行均保持原样，新的 BYOK 对话仅为本页临时文本。发行回退只切换服务版本，保留迁移；如果需要灾难恢复旧时间点，不可一边恢复出站一边沿用处于有效期的已可能受理键，须隔离出站等待过期且核实状态，禁止自动补发。
-- 受理事务使用和账号、会话、登记更新相同的 PostgreSQL namespace 行锁，验证有效会话和精确修订后插入一次。确认提交的原处理请求是唯一有资格发送者；提交不明不发送。请求已受理后配置/账号变化不能撤回已发内容，但丢弃迟到回答。外部网络调用不在数据库事务，最多 12 秒，输出上限 600 token；结果失败、超时、进程退出均不可重新发送。暂存受理状态 30 秒后视为未知；普通重启不触发清算重发。最多每账户 6 次/分钟、72 次/滚动 24 小时，同一账户最多 1 个处理中；每命名空间 30 次/分钟、1200 次/24 小时、6 个处理中。查询和用量投影限最近 30 天，过期行在后续新受理时分批删除。非公开平台注册表不受理测试、探测或扣费。
+`POST /api/model-inference` 接受 `{purpose,model_service:{scope,service_id,model_id,revision},consent,idempotency_key,messages:[{role,content}],conversation_id?,authorization?}`。支持 `chat`、文案 `copy`、台词草稿 `livetalking_text`。三个用途共用身份校验、供应商适配、额度和结算。2.0 模板运行仍走免费的 `/api/runs`，显式模型草稿走统一推理接口。
 
-启用条件见 [model-services.md](./model-services.md)。本阶段只在无费的隔离环境验证；公开环境须在独立出口限制、主密钥恢复和确切候选审核通过后另行获得授权。
+- Chat 接受 1–9 条消息，从 `user` 开始并结束，与 `assistant` 交替。单条最多 24 KiB UTF-8，合计 60 KiB。文案、台词和登记测试各接收一条不超过 4,000 UTF-8 字节的用户文本。HTTP JSON 上限 384 KiB，回复上限 24 KiB。固定预设的对话最多请求 4,096 输出 Token，其余用途最多 600。平台预算可进一步压低该上限。Core 添加固定系统指令，只发送此次明确选择的文字和上下文。历史转发继续走主电脑内存转发。
+- `personal` 逐次使用 `consent:true`，也可持会话授权继续同一选择。个人 Key 可能产生供应商账单，Core 的推理流程不读写积分钱包。200 为 `{text,usage?,wallet_points_charged:0}`。登记页 `POST /api/model-services/{id}/test` 使用 `{model_id,revision,consent:true,idempotency_key,text}`。
+- `platform` 先对 `POST /api/model-inference/authorizations` 提交明确同意、`conversation_id`、同一模型引用、`price_version` 和 `max_charge_minor`。平台推理正文继续传 `consent:true`，并附 `authorization:{id,price_version,max_charge_minor}`。个人授权省略 `price_version` 并提交 `max_charge_minor:0`。授权最长 30 分钟且不超过当前会话有效期，换选型、配置、价格或会话令牌后须重新授权。授权上限按每次请求复用，每轮使用新幂等键。[完整示例与错误码](aetherhub-2.0-core.md)。
+- `idempotency_key` 为 `mi_` 加 12 位小写十六进制 UTC Unix 毫秒、再加 18 个随机字节的 36 位小写十六进制编码。首次受理时允许过去 24 小时到未来 5 分钟。同账号、同租户、同键同内容返回 409 `model_dispatch_used`，改变内容返回 409 `idempotency_conflict`。两者都应查询旧键。只有确认提交受理事务的原处理请求可出站，外部调用最长 95 秒，全程无自动重试或备用来源。
+- `GET /api/model-inference/{key}` 只查当前账号与租户的原始回执。顶层状态为 `pending`、`confirmed`、`unknown`，平台加 `billing`，个人加 `wallet_points_charged:0`。平台的 `pending`、`pending_review` 保留冻结且 `charged_minor:null`，`settled` 返回实际用量和扣款，`released` 退回冻结且 `charged_minor:0`。已受理请求约 105 秒仍无终态即显示未知。确认拒绝立即解冻，缺少或矛盾的用量、超额用量及不明确结果等在核实期后解冻。回执不保存或重放回答。个人用量和回执保留 30 天，平台回执随账务保存。
+- 全局受理上限为每账号 6 次/分钟、72 次/滚动 24 小时、同时 1 次，每命名空间 30 次/分钟、1,200 次/滚动 24 小时、同时 6 次。平台另限账号与模型的 UTC 日请求数和预算。预算包含当日已结算消费和仍冻结的请求。
+
+OpenAI 原生使用 `max_completion_tokens`，`completion_tokens` 已含推理 Token。HopsAPI 使用宣告 `openai-completions` 的模型，按 `max_tokens` 和兼容的 `usage`。Gemini 按 `candidatesTokenCount + thoughtsTokenCount` 统计输出，缓存 Token 已包含在输入中。Core 核对用量组成与总量，费用在价格版本两项乘积求和后除以 1,000，再向上取整到 1 minor。[OpenAI 文档](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [Gemini 文档](https://ai.google.dev/api/generate-content) · [HopsAPI 文档](https://docs.hopsapi.com/en/docs/openai)。
+
+平台 Gemini 当前只受理稳定型号 `gemini-2.5-flash-lite` 的文字请求。请求显式设为一条候选、`thinkingBudget:0`，由预算确定 `maxOutputTokens`。Developer API REST 文档将 `maxOutputTokens` 描述为候选上限。Google 的型号文档说明 Flash-Lite 默认关闭思考，平台思考指南明确说明该型号可设零关闭。`gemini-2.5-pro` 的思考不能关闭。Gemini 3 的 `thinkingLevel` 表达思考强度，`minimal` 也可能产生思考 Token。Core 对这些型号、未审查型号和滚动别名隐藏消费目录项，授权及受理返回 `503 platform_model_unavailable`。个人 Gemini 继续按原参数使用，模型登记及管理员历史价格仍可读。平台收到有效用量后，还要核对候选加思考的合计上限与冻结金额。输入按 UTF-8 字节和封装开销预留，结算以供应商用量为准。合计越界、缺失或矛盾的用量进入 `pending_review`，按核实期释放冻结。[Gemini REST](https://ai.google.dev/api/generate-content) · [Developer API 思考参数](https://ai.google.dev/gemini-api/docs/thinking) · [Google Cloud 思考指南](https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking) · [Flash-Lite 型号与定价](https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash-lite)。
+
+Google 的 Developer API 型号页注明，Gemini 2.5 系列访问限过去有活跃使用的用户。隔离测试的合成型号只验证接口与账务。平台真实调用仍取决于获准项目的型号访问权限。[Flash-Lite 型号访问说明](https://ai.google.dev/gemini-api/docs/models/gemini-2.5-flash-lite)。
+
+浏览器断线与账务结算可以重叠。Core 已取得完整、可信且在冻结范围内的用量时，按受理时的价格版本结算一次，即使原连接已关闭。断线后丢弃正文，回执可返回 `confirmed` 与 `billing.status:"settled"`。确实未取得用量时，回执保留 `unknown` 与 `pending_review`。客户端仍使用原键查询，不能自动重发。
+
+持久化字段和回退办法见[钱包契约](chat-wallet.md)和 [Core 运行手册](../services/core/README.md#20-统一模型与平台计费)。

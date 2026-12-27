@@ -284,10 +284,10 @@ func TestLiveReceiptGateAndAssistantBoundary(t *testing.T) {
 	expect(t, req(h, "POST", "/api/assist/script", b, `{"product":"coffee","prompt":"","run_id":"`+copyID+`"}`, nil), 404)
 	expect(t, req(h, "POST", "/api/assist/script", a, `{"product":"coffee","prompt":"","run_id":"`+copyID+`"}`, nil), 200)
 	v = unpack[runView](t, req(h, "GET", "/api/runs/"+copyID, a, "", nil))
-	if v.Status != succeeded || v.Spent != 3 {
+	if v.Status != succeeded || v.Budget != 0 || v.Spent != 0 {
 		t.Fatalf("copy run not settled: %+v", v)
 	}
-	balance(t, h, a, 9995, 9995)
+	balance(t, h, a, 9998, 9998)
 }
 
 func TestSSEReconnectSnapshot(t *testing.T) {

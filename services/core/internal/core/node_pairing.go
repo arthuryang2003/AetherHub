@@ -87,7 +87,7 @@ func loadNodeAccess(accounts *accountSet, publicBearer bool) (bool, string, erro
 		return false, "", nil
 	}
 	if flag != "1" || !publicBearer || accounts == nil {
-		return false, "", errors.New("node pairing requires CORE_NODE_ENABLED=1 and verified public-bearer accounts")
+		return false, "", errors.New("node pairing requires CORE_NODE_ENABLED=1 and verified public accounts")
 	}
 	if _, ok := accounts.users[owner]; !ok {
 		return false, "", errors.New("node operator must be a file-provisioned account")
@@ -127,7 +127,7 @@ func normalizeNodeUserCode(raw string) string {
 }
 func nodeTag(scope, raw string) string { return digest("node-" + scope + "\x00" + raw) }
 func (a *API) nodeAccountAllowed(s *State, user, tenant string) bool {
-	if !a.NodesEnabled || !a.PublicBearer || a.PrivateAccounts == nil || user == "" || tenant == "" {
+	if !a.NodesEnabled || !a.publicAccounts() || a.PrivateAccounts == nil || user == "" || tenant == "" {
 		return false
 	}
 	if file, ok := a.PrivateAccounts.users[user]; ok {
@@ -150,7 +150,11 @@ func (a *API) mountNodes(r *gin.Engine, secured *gin.RouterGroup) {
 	// Public discovery returns metadata only. Bytes require public account consent.
 	r.GET("/api/node/downloads", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		c.JSON(200, gin.H{"downloads": a.nodeDownloadViews()})
+		out := gin.H{"downloads": a.nodeDownloadViews()}
+		if a.emailMode() {
+			out["internal_test_only"] = true
+		}
+		c.JSON(200, out)
 	})
 	secured.GET("/node/downloads/windows/terms", a.windowsTerms)
 	secured.POST("/node/downloads/windows/consent", a.windowsConsent)
@@ -164,14 +168,21 @@ func (a *API) mountNodes(r *gin.Engine, secured *gin.RouterGroup) {
 	}
 	a.mountNodeTasks(browser, machine)
 	a.mountAppSessions(secured, machine)
+	if a.emailMode() {
+		a.mountChatHistory(secured, machine)
+	}
 }
 func (a *API) nodeCapabilities(c *gin.Context) {
-	can := false
+	can, canDownload := false, false
 	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
 		if e := a.checkStoredActor(c, s); e != nil {
 			return e
 		}
 		can = a.nodeOperator(c, s)
+		canDownload = can
+		if a.emailMode() {
+			canDownload = a.internalWindowsEligible(c, s)
+		}
 		return nil
 	})
 	gpuPlatforms := []string{}
@@ -181,7 +192,11 @@ func (a *API) nodeCapabilities(c *gin.Context) {
 			gpuPlatforms = append(gpuPlatforms, "linux")
 		}
 	}
-	jsonOutput(c, 200, gin.H{"pairing_available": can, "tasks_available": can, "task_kinds": []string{"cpu-summary-v1", "cpu-render-v1", "cpu-sha256-v1"}, "gpu_platforms": gpuPlatforms, "downloads": a.nodeDownloadViewsFor(can)}, err)
+	out := gin.H{"pairing_available": can, "tasks_available": can, "task_kinds": []string{"cpu-summary-v1", "cpu-render-v1", "cpu-sha256-v1"}, "gpu_platforms": gpuPlatforms, "downloads": a.nodeDownloadViewsFor(canDownload)}
+	if a.emailMode() {
+		out["internal_test_only"] = true
+	}
+	jsonOutput(c, 200, out, err)
 }
 func (a *API) nodeList(c *gin.Context) {
 	items := []nodeView{}
@@ -227,7 +242,7 @@ func (a *API) nodeTransport(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
 	deny := func(status int, code, text string) { respondError(c, problem(status, code, text)); c.Abort() }
-	if !a.NodesEnabled || !a.PublicBearer {
+	if !a.NodesEnabled || !a.publicAccounts() {
 		deny(503, "nodes_unavailable", "Node pairing is not enabled")
 		return
 	}
@@ -418,7 +433,7 @@ func (a *API) nodePairPoll(c *gin.Context) {
 	jsonOutput(c, 200, out, err)
 }
 func (a *API) nodePairAction(c *gin.Context, action string) {
-	if !a.NodesEnabled || !a.PublicBearer {
+	if !a.NodesEnabled || !a.publicAccounts() {
 		respondError(c, missing())
 		return
 	}
@@ -502,6 +517,7 @@ func (a *API) nodeRevoke(c *gin.Context) {
 	})
 	if e == nil {
 		a.appSessions().RevokeNode(c.Param("id"), "node_revoked")
+		a.chatRelay.invalidateNode(c.Param("id"), chatDeviceUnavailable())
 	}
 	a.nodeExecGate.Unlock()
 	if e != nil {
@@ -528,14 +544,14 @@ func (a *API) nodeActivity(c *gin.Context, kind string) {
 	}
 	seen := map[string]bool{}
 	for _, v := range caps {
-		if seen[v] || (v != "cpu-summary-v1" && v != "cpu-render-v1" && v != "cpu-sha256-v1" && v != ownedLiveTalkingCapability) {
+		if seen[v] || (v != "cpu-summary-v1" && v != "cpu-render-v1" && v != "cpu-sha256-v1" && v != ownedLiveTalkingCapability && (v != chatHistoryCapability || !a.emailMode())) {
 			respondError(c, problem(400, "invalid_node_capabilities", "Unknown or repeated fixed node capability"))
 			return
 		}
 		seen[v] = true
 	}
 	var out gin.H
-	var invalidateID string
+	var invalidateID, invalidateChatID string
 	a.nodeExecGate.Lock()
 	e := a.Engine.Store.Update(c.Request.Context(), func(s *State) error {
 		n, e := a.currentNode(c, s)
@@ -543,10 +559,14 @@ func (a *API) nodeActivity(c *gin.Context, kind string) {
 			return e
 		}
 		at := a.Engine.now()
+		wasChatAvailable := chatNodeStatus(n, at) == "available"
 		switch kind {
 		case "heartbeat":
 			if seen[ownedLiveTalkingCapability] && !a.gpuNodeProtocol(n) {
 				return problem(400, "invalid_node_capabilities", "Node platform or protocol does not support the GPU capability")
+			}
+			if seen[chatHistoryCapability] && !chatNodeProtocol(n) {
+				return problem(400, "invalid_node_capabilities", "Node platform does not support chat history")
 			}
 			n.LastSeenAt = at
 			n.Capabilities = append([]string{}, caps...)
@@ -564,11 +584,23 @@ func (a *API) nodeActivity(c *gin.Context, kind string) {
 		if !a.gpuNodeAvailable(n, at) {
 			invalidateID = n.ID
 		}
+		if a.emailMode() && (!wasChatAvailable || chatNodeStatus(n, at) != "available") {
+			invalidateChatID = n.ID
+		}
 		out = gin.H{"node_id": n.ID, "status": n.status(at), "expires_at": n.ExpiresAt, "heartbeat_interval_seconds": 15}
+		if kind == "heartbeat" && a.emailMode() && seen[chatHistoryCapability] &&
+			chatNodeStatus(n, at) == "available" && a.chatAccountAllowed(s, n.Owner, n.Tenant) {
+			id := chatAccountID(n.Tenant, n.Owner)
+			out["account_id"] = id
+			out["chat_primary"] = s.ChatPrimaryDevices[id] == n.ID
+		}
 		return nil
 	})
 	if e == nil && invalidateID != "" {
 		a.appSessions().RevokeNode(invalidateID, "node_unavailable")
+	}
+	if invalidateChatID != "" {
+		a.chatRelay.invalidateNode(invalidateChatID, chatDeviceUnavailable())
 	}
 	a.nodeExecGate.Unlock()
 	jsonOutput(c, 200, out, e)

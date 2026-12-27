@@ -151,6 +151,10 @@ func (a *API) recommend(c *gin.Context) {
 		respondError(c, problem(400, "invalid_query", "A valid query is required"))
 		return
 	}
+	if a.emailMode() {
+		a.recommendVisible(c, in.Query)
+		return
+	}
 	var out struct {
 		AppID   string `json:"app_id"`
 		Reason  string `json:"reason"`
@@ -170,6 +174,57 @@ func (a *API) recommend(c *gin.Context) {
 	}
 	c.JSON(200, out)
 }
+
+type recommendationCandidate struct {
+	AppID   string  `json:"app_id"`
+	Reason  string  `json:"reason"`
+	Prefill *Config `json:"prefill"`
+}
+
+type recommendationResult struct {
+	Match      string                    `json:"match"`
+	Candidates []recommendationCandidate `json:"candidates"`
+}
+
+func (a *API) recommendVisible(c *gin.Context, query string) {
+	type catalogEntry struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	}
+	visible := publicCatalog()
+	entries := make([]catalogEntry, 0, len(visible))
+	ids := make(map[string]bool, len(visible))
+	for _, app := range visible {
+		entries = append(entries, catalogEntry{app.ID, app.Name, app.Kind})
+		ids[app.ID] = true
+	}
+	var out recommendationResult
+	in := gin.H{"query": query, "catalog": entries, "response_format": "candidates"}
+	if err := a.Assistant.call(c.Request.Context(), http.MethodPost, "/recommend", in, &out); err != nil || !out.valid(ids) {
+		respondError(c, problem(503, "recommendation_unavailable", "Recommendation is unavailable"))
+		return
+	}
+	c.JSON(200, out)
+}
+
+func (r recommendationResult) valid(visible map[string]bool) bool {
+	n := len(r.Candidates)
+	if r.Candidates == nil || !(r.Match == "none" && n == 0 || r.Match == "exact" && n == 1 || r.Match == "choices" && n >= 2 && n <= 3) {
+		return false
+	}
+	seen := make(map[string]bool, n)
+	for _, candidate := range r.Candidates {
+		if !visible[candidate.AppID] || seen[candidate.AppID] ||
+			strings.TrimSpace(candidate.Reason) == "" || !validText(candidate.Reason, 1200) ||
+			candidate.Prefill == nil || !validConfig(*candidate.Prefill) {
+			return false
+		}
+		seen[candidate.AppID] = true
+	}
+	return true
+}
+
 func (a *API) analyze(c *gin.Context) {
 	var in struct {
 		RepoURL string `json:"repo_url"`
@@ -257,7 +312,8 @@ func (a *API) script(c *gin.Context) {
 				return missing()
 			}
 			at := a.Engine.now()
-			if !r.active() || !at.Before(r.KeyExpires) || r.Budget-r.Spent-r.held() < 1 {
+			freeCPU := r.Mode == "copy" && freeCPUApp(r.AppID)
+			if !r.active() || !at.Before(r.KeyExpires) || (!freeCPU && r.Budget-r.Spent-r.held() < 1) {
 				return problem(409, "run_inactive", "An active run with available budget is required")
 			}
 			if r.Mode == "copy" {
@@ -267,8 +323,11 @@ func (a *API) script(c *gin.Context) {
 					return problem(409, "worker_managed_run", "Read this run's output from the run endpoint")
 				}
 				r.Result = &RunResult{Text: out.Text, Source: out.Source}
-				r.Spent++
-				s.ledger(r, "charge", 1, at)
+				if !freeCPU {
+					if err := addSpend(s, &r, 1, at); err != nil {
+						return err
+					}
+				}
 				r.StopTarget = succeeded
 				finish(s, &r, at)
 				s.log(r.ID, "Template generation completed.", at)
@@ -298,7 +357,7 @@ func (a *API) liveTrialICE(c *gin.Context) {
 }
 
 func (a *API) media(c *gin.Context) {
-	if a.PublicBearer {
+	if a.publicAccounts() {
 		respondError(c, problem(503, "live_unavailable", "Live runtime is disabled on this origin"))
 		return
 	}

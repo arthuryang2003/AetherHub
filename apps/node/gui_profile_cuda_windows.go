@@ -37,7 +37,7 @@ func guiRunCUDA(ctx context.Context, out io.Writer) error {
 			return errors.Join(errCUDAPreflight, err)
 		}
 		return runAfterCUDAPreflight(ctx, prepareCUDAMedia, probeMedia, func(ctx context.Context, path string) error {
-			return runNodeProfile(ctx, baseAPI(), c, out, path, []string{gpuCapability}, false, true)
+			return runNodeWithHost(ctx, baseAPI(), c, out, path, []string{gpuCapability}, false, true, false, desktopNode, dir)
 		})
 	})
 }

@@ -20,9 +20,14 @@ import (
 // Requires a disposable PostgreSQL database with CREATE SCHEMA permission.
 func pgTestDSN(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	dsn := os.Getenv("CORE_TEST_DATABASE_URL")
+	return pgTestDSNFor(t, ctx, "CORE_TEST_DATABASE_URL")
+}
+
+func pgTestDSNFor(t *testing.T, ctx context.Context, variable string) string {
+	t.Helper()
+	dsn := os.Getenv(variable)
 	if dsn == "" {
-		t.Skip("set CORE_TEST_DATABASE_URL to run PostgreSQL integration tests")
+		t.Skipf("set %s to run PostgreSQL integration tests", variable)
 	}
 	u, err := url.Parse(dsn)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
@@ -38,13 +43,13 @@ func pgTestDSN(t *testing.T, ctx context.Context) string {
 		t.Fatal(err)
 	}
 	identifier := pgx.Identifier{schema}.Sanitize()
-	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA " + identifier); err != nil {
+	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+identifier); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if _, err := admin.ExecContext(cleanup, "DROP SCHEMA " + identifier + " CASCADE"); err != nil {
+		if _, err := admin.ExecContext(cleanup, "DROP SCHEMA "+identifier+" CASCADE"); err != nil {
 			t.Error(err)
 		}
 	})

@@ -118,6 +118,8 @@ type brokerSession struct {
 	seq                              uint64
 	attached                         bool
 	stream                           chan appSessionEvent
+	historyAdmitted                  bool
+	history                          deviceSessionSummary
 }
 
 func (s *brokerSession) live() bool { return s.terminalAt.IsZero() }
@@ -136,6 +138,7 @@ type appSessionBroker struct {
 	byNode    map[string]*brokerSession
 	byAccount map[brokerAccountKey]*brokerSession
 	idem      map[brokerIdempotencyKey]brokerIdempotencyEntry
+	history   map[string]deviceSessionSummary // bounded, coalesced lifecycle snapshots awaiting persistence
 }
 
 func newAppSessionBroker() *appSessionBroker {
@@ -196,7 +199,8 @@ func (b *appSessionBroker) Create(p appSessionPrincipal, idemKey, requestedNode 
 		}
 		return appSessionStatus{}, false, brokerError(http.StatusConflict, code)
 	}
-	if len(b.byNode) >= brokerMaxReservations || len(b.byID) >= brokerMaxRecords || len(b.idem) >= brokerMaxRecords {
+	if len(b.byNode) >= brokerMaxReservations || len(b.byID) >= brokerMaxRecords || len(b.idem) >= brokerMaxRecords ||
+		len(b.history) >= brokerMaxRecords {
 		return appSessionStatus{}, false, brokerError(http.StatusServiceUnavailable, "BROKER_CAPACITY")
 	}
 	// An account cycling short-lived sessions cannot monopolize global history.
@@ -222,6 +226,10 @@ func (b *appSessionBroker) Create(p appSessionPrincipal, idemKey, requestedNode 
 	}}
 	b.byID[id], b.byNode[selected], b.byAccount[account] = s, s, s
 	b.idem[key] = brokerIdempotencyEntry{id, requestedNode, now.Add(brokerRetention)}
+	if b.history != nil {
+		s.history = deviceSessionSummary{ID: id, Owner: account, CreatedAt: summaryTime(now)}
+		b.recordHistoryLocked(s, now)
+	}
 	return s.view, false, nil
 }
 
@@ -343,7 +351,7 @@ func (b *appSessionBroker) Pending(nodeID string) string {
 	defer b.mu.Unlock()
 	if s := b.byNode[nodeID]; s != nil {
 		b.expireLocked(s, b.now())
-		if s.view.Status == "PENDING" {
+		if s.view.Status == "PENDING" && (b.history == nil || s.historyAdmitted) {
 			return s.view.ID
 		}
 	}
@@ -359,7 +367,7 @@ func (b *appSessionBroker) Claim(nodeID string) (appSessionClaim, bool, error) {
 	}
 	now := b.now()
 	b.expireLocked(s, now)
-	if s.view.Status != "PENDING" {
+	if s.view.Status != "PENDING" || (b.history != nil && !s.historyAdmitted) {
 		return appSessionClaim{}, false, nil
 	}
 	lease, err := brokerToken("ngpu_", 24)
@@ -367,6 +375,7 @@ func (b *appSessionBroker) Claim(nodeID string) (appSessionClaim, bool, error) {
 		return appSessionClaim{}, false, err
 	}
 	s.lease, s.leaseUntil, s.view.Status, s.view.Release = lease, now.Add(brokerLease), "STARTING", "pending"
+	b.recordHistoryLocked(s, now)
 	b.emitStateLocked(s, false)
 	return appSessionClaim{
 		SessionID: s.view.ID, AppID: brokerAppID, Capability: brokerCapability, Lease: lease,
@@ -414,7 +423,7 @@ func (b *appSessionBroker) Command(nodeID, id, lease string) (appSessionCommandR
 func (b *appSessionBroker) Ready(nodeID, id, lease string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	s, _, err := b.nodeLocked(nodeID, id, lease, false)
+	s, now, err := b.nodeLocked(nodeID, id, lease, false)
 	if err != nil {
 		return err
 	}
@@ -422,6 +431,11 @@ func (b *appSessionBroker) Ready(nodeID, id, lease string) error {
 		return nil
 	}
 	s.view.Status = "READY"
+	if b.history != nil {
+		started := summaryTime(now)
+		s.history.StartedAt = &started
+		b.recordHistoryLocked(s, now)
+	}
 	b.emitStateLocked(s, false)
 	return nil
 }
@@ -548,7 +562,14 @@ func (b *appSessionBroker) End(nodeID, id, lease, reason string) error {
 		status = "FAILED"
 	}
 	b.terminateLocked(s, now, status, "node_"+reason)
-	s.view.Release = "confirmed"
+	if s.view.Release != "confirmed" {
+		s.view.Release = "confirmed"
+		if b.history != nil {
+			released := summaryTime(now)
+			s.history.ReleasedAt = &released
+			b.recordHistoryLocked(s, now)
+		}
+	}
 	b.releaseNodeLocked(s)
 	return nil
 }
@@ -568,6 +589,16 @@ func (b *appSessionBroker) RevokeNode(nodeID, reason string) {
 	defer b.mu.Unlock()
 	if s := b.byNode[nodeID]; s != nil {
 		b.terminateLocked(s, b.now(), "STOPPED", reason)
+	}
+}
+
+// RefreshPrincipal preserves the media lease and stream of this exact credential.
+func (b *appSessionBroker) RefreshPrincipal(p appSessionPrincipal) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.byAccount[brokerAccountOf(p)]
+	if s != nil && s.owner.CredentialID == p.CredentialID && brokerPrincipalOK(p, b.now()) {
+		s.owner.ExpiresAt = p.ExpiresAt
 	}
 }
 
@@ -593,17 +624,21 @@ func (b *appSessionBroker) RevokeAccount(tenantID, accountID, reason string) {
 func (b *appSessionBroker) Sweep(validOwner func(appSessionPrincipal) bool, validNode func(string) bool) {
 	b.mu.Lock()
 	b.reapLocked(b.now())
-	var live []*brokerSession
+	type liveSession struct {
+		session *brokerSession
+		owner   appSessionPrincipal
+		node    string
+	}
+	var live []liveSession
 	if validOwner != nil || validNode != nil {
-		live = make([]*brokerSession, 0, len(b.byAccount))
+		live = make([]liveSession, 0, len(b.byAccount))
 		for _, s := range b.byAccount {
-			live = append(live, s)
+			live = append(live, liveSession{s, s.owner, s.view.NodeID})
 		}
 	}
 	b.mu.Unlock()
-	for _, s := range live {
-		// These are immutable for the lifetime of the record.
-		owner, node := s.owner, s.view.NodeID
+	for _, item := range live {
+		s, owner, node := item.session, item.owner, item.node
 		reason := ""
 		if validOwner != nil && !validOwner(owner) {
 			reason = "auth_revoked"
@@ -647,6 +682,11 @@ func (b *appSessionBroker) terminateLocked(s *brokerSession, now time.Time, stat
 		return
 	}
 	s.terminalAt, s.view.Status, s.view.Reason, s.command = now, status, reason, nil
+	if b.history != nil {
+		stopped := summaryTime(now)
+		s.history.StoppedAt = &stopped
+		b.recordHistoryLocked(s, now)
+	}
 	delete(b.byAccount, brokerAccountOf(s.owner))
 	if s.lease == "" {
 		b.releaseNodeLocked(s)
@@ -675,6 +715,7 @@ func (b *appSessionBroker) expireLocked(s *brokerSession, now time.Time) {
 	}
 	if !s.live() && s.view.Release == "pending" && !now.Before(s.leaseUntil.Add(brokerCleanupGrace)) {
 		s.view.Release = "unconfirmed"
+		b.recordHistoryLocked(s, now)
 		b.releaseNodeLocked(s)
 	}
 }

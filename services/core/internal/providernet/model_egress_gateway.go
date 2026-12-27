@@ -20,7 +20,7 @@ const (
 	gatewayMaxPresetID = 8
 	gatewayACK         = byte(1)
 	gatewayAdmission   = 5 * time.Second
-	gatewayLifetime    = 25 * time.Second
+	gatewayLifetime    = 110 * time.Second
 	gatewaySlots       = 8
 	gatewayHelloBytes  = 32 << 10
 	gatewayStreamBytes = 2 << 20 // per direction; includes the nested ClientHello

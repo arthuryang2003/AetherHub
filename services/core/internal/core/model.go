@@ -69,12 +69,23 @@ func versionOf(id, version string) (App, bool) {
 	return App{}, false
 }
 
+func freeCPUApp(id string) bool {
+	switch id {
+	case "copywriter", "csv-insights", "knowledge-digest":
+		return true
+	}
+	return false
+}
+
 func (a App) minimumBudget(mode string) int64 {
 	if mode == "live" {
 		return a.Fee + recoveryReserve(a.Rate) + 1
 	}
 	if isExternalModelMode(mode) {
 		return modelBudgetMinimum
+	}
+	if mode == "copy" && freeCPUApp(a.ID) {
+		return 0
 	}
 	return a.Fee + 1
 }
@@ -85,7 +96,7 @@ type appView struct {
 	RatePoints    int64  `json:"price_points_per_minute"`
 	MinimumBudget int64  `json:"minimum_budget_points"`
 	Unit          string `json:"unit"`
-	CopyFeePoints int64  `json:"copy_fee_points,omitempty"`
+	CopyFeePoints *int64 `json:"copy_fee_points,omitempty"`
 	Execution     string `json:"execution,omitempty"`
 	Capability    string `json:"capability,omitempty"`
 }
@@ -96,7 +107,12 @@ func (a App) public() appView {
 	}
 	v := appView{App: a, FeePoints: a.Fee, RatePoints: a.Rate, MinimumBudget: a.minimumBudget(a.Kind), Unit: pointUnit}
 	if a.Kind != "live" {
-		v.CopyFeePoints = a.Fee + 1
+		copyFee := a.minimumBudget("copy")
+		v.CopyFeePoints = &copyFee
+		v.MinimumBudget = copyFee
+		if freeCPUApp(a.ID) {
+			v.Fee, v.FeePoints = 0, 0
+		}
 	}
 	return v
 }
@@ -248,6 +264,7 @@ type Ledger struct {
 	RunID  string    `json:"run_id"`
 	Type   string    `json:"type"`
 	Amount int64     `json:"amount_cents"`
+	Minor  int64     `json:"amount_minor,omitempty"`
 	At     time.Time `json:"at"`
 }
 
@@ -259,6 +276,7 @@ type ledgerView struct {
 
 func (v Ledger) public() ledgerView {
 	v.Tenant = ""
+	v.Minor = 0
 	return ledgerView{v, v.Amount, pointUnit}
 }
 
@@ -276,11 +294,13 @@ type Job struct {
 }
 type Idempotency struct{ RunID, Fingerprint string }
 type Session struct {
-	Tenant        string
-	Expires       time.Time
-	Username      string `json:",omitempty"`
-	CredentialTag string `json:",omitempty"`
-	Transport     string `json:",omitempty"`
+	Tenant            string
+	Expires           time.Time
+	Username          string     `json:",omitempty"`
+	CredentialTag     string     `json:",omitempty"`
+	Transport         string     `json:",omitempty"`
+	AbsoluteExpires   *time.Time `json:",omitempty"`
+	CredentialVersion int64      `json:",omitempty"`
 }
 
 type State struct {
@@ -288,6 +308,7 @@ type State struct {
 	ModelServiceDefaults map[string]ModelServiceDefaultRecord `json:"model_service_defaults,omitempty"`
 	NodePairings         map[string]nodePairing               `json:"node_pairings,omitempty"`
 	Nodes                map[string]nodeRecord                `json:"nodes,omitempty"`
+	ChatPrimaryDevices   map[string]string                    `json:"chat_primary_devices,omitempty"`
 	NodeTasks            map[string]nodeTask                  `json:"node_tasks,omitempty"`
 	Registered           map[string]registeredAccount         `json:"registered_accounts,omitempty"`
 	WalletCodes          map[string]walletCode                `json:"wallet_codes,omitempty"`
@@ -304,29 +325,52 @@ type State struct {
 }
 
 func NewState() *State {
-	return &State{ModelServices: map[string]ModelServiceRecord{}, ModelServiceDefaults: map[string]ModelServiceDefaultRecord{}, NodePairings: map[string]nodePairing{}, Nodes: map[string]nodeRecord{}, NodeTasks: map[string]nodeTask{}, Registered: map[string]registeredAccount{}, WalletCodes: map[string]walletCode{}, Chats: map[string]chatConversation{}, Sessions: map[string]Session{}, Instances: map[string]Instance{}, Runs: map[string]Run{}, Idempotency: map[string]Idempotency{}, Ledger: []Ledger{}, Logs: map[string][]Log{}, Jobs: map[string]Job{}}
+	return &State{ModelServices: map[string]ModelServiceRecord{}, ModelServiceDefaults: map[string]ModelServiceDefaultRecord{}, NodePairings: map[string]nodePairing{}, Nodes: map[string]nodeRecord{}, ChatPrimaryDevices: map[string]string{}, NodeTasks: map[string]nodeTask{}, Registered: map[string]registeredAccount{}, WalletCodes: map[string]walletCode{}, Chats: map[string]chatConversation{}, Sessions: map[string]Session{}, Instances: map[string]Instance{}, Runs: map[string]Run{}, Idempotency: map[string]Idempotency{}, Ledger: []Ledger{}, Logs: map[string][]Log{}, Jobs: map[string]Job{}}
 }
 
 func (s *State) balance(tenant string) (total, available int64) {
+	total, available = s.balanceMinor(tenant)
+	return wholePoints(total), wholePoints(available)
+}
+
+const pointScale int64 = 100
+
+func wholePoints(minor int64) int64 {
+	points := minor / pointScale
+	if minor%pointScale < 0 {
+		points--
+	}
+	return points
+}
+
+func (l Ledger) amountMinor() int64 {
+	if l.Minor != 0 {
+		return l.Minor
+	}
+	return l.Amount * pointScale
+}
+
+func (s *State) balanceMinor(tenant string) (total, available int64) {
 	// Keep fixture/file-mode compatibility for explicitly local demo identities.
 	// Private identities use an auditable credit entry instead of synthetic funds.
 	if tenant == "merchant-a" || tenant == "merchant-b" {
-		total, available = initialBalance, initialBalance
+		total, available = initialBalance*pointScale, initialBalance*pointScale
 	}
 	for _, l := range s.Ledger {
 		if l.Tenant != tenant {
 			continue
 		}
+		amount := l.amountMinor()
 		switch l.Type {
 		case "credit":
-			total += l.Amount
-			available += l.Amount
+			total += amount
+			available += amount
 		case "freeze":
-			available -= l.Amount
+			available -= amount
 		case "charge":
-			total -= l.Amount
+			total -= amount
 		case "release":
-			available += l.Amount
+			available += amount
 		}
 	}
 	return
@@ -340,7 +384,7 @@ func (s *State) log(id, message string, at time.Time) {
 }
 func (s *State) ledger(r Run, kind string, amount int64, at time.Time) {
 	if amount != 0 {
-		s.Ledger = append(s.Ledger, Ledger{r.Tenant, r.ID, kind, amount, at})
+		s.Ledger = append(s.Ledger, Ledger{Tenant: r.Tenant, RunID: r.ID, Type: kind, Amount: amount, At: at})
 	}
 }
 func newID(prefix string) (string, error) {

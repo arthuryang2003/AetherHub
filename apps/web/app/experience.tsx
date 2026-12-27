@@ -2,7 +2,7 @@
 
 import {ArrowLeft,ArrowRight,AudioWaveform,Cpu,ExternalLink,FlaskConical,LockKeyhole,MonitorPlay,Radio,RefreshCw,Shield,Wallet} from 'lucide-react';
 import {useState} from 'react';
-import {App,Runtime,errorText,permissionText,publicBearerMode,units} from './api-client';
+import {App,Runtime,errorText,permissionText,publicWorkspace,units} from './api-client';
 import {appDetail,categoryName,categoryOf} from './catalog';
 import {modelFeePoints,modelMinimumBudget,modelOptions} from './model-providers';
 import type {ModelMode} from './model-providers';
@@ -18,8 +18,8 @@ export function AppExperience({app,runtime,back,open,refreshRuntime,openModels}:
   const studioAllowed=useStudioAllowed();
   const liveReady=live&&studioAllowed===true&&runtime?.live_available;
   const trialReady=canStartLiveTrial(app.id,runtime);
-  const options=!publicBearerMode&&app.id==='copywriter'?modelOptions(runtime):[];
-  const registryPath=publicBearerMode&&app.id==='copywriter'&&openModels;
+  const options=!publicWorkspace&&app.id==='copywriter'?modelOptions(runtime):[];
+  const registryPath=publicWorkspace&&app.id==='copywriter'&&openModels;
   const externalAvailable=options.some(opt=>opt.available);
   const data=appDetail(app);
   const unit=app.minimum_budget_points===undefined?'cents':'points';

@@ -13,6 +13,11 @@ const (
 	modelInferenceChat     modelInferenceUse = "chat"
 	modelInferenceCopy     modelInferenceUse = "copy"
 	modelInferenceLiveText modelInferenceUse = "livetalking_text"
+	modelChatOutputTokens                    = 4096
+	modelShortOutputTokens                   = 600
+	modelChatTurnBytes                       = 24 * 1024
+	modelChatContextBytes                    = 60 * 1024
+	modelChatReplyBytes                      = 24 * 1024
 )
 
 type modelInferenceSelection struct {
@@ -52,7 +57,7 @@ func modelInferenceSystem(use modelInferenceUse) string {
 }
 
 func readModelInferencePlan(s *State, selection modelInferenceSelection, use modelInferenceUse) (modelInferencePlan, ModelServiceRecord, error) {
-	if selection.Scope.Kind != modelScopePersonal || !modelRevision(selection.ReviewedRevision) || !nodeOpaque(selection.ServiceID, "ms_") || !nodeOpaque(selection.ModelID, "mm_") || modelInferenceSystem(use) == "" {
+	if !selection.Scope.valid() || !modelRevision(selection.ReviewedRevision) || !nodeOpaque(selection.ServiceID, "ms_") || !nodeOpaque(selection.ModelID, "mm_") || modelInferenceSystem(use) == "" {
 		return modelInferencePlan{}, ModelServiceRecord{}, modelServiceInvalid()
 	}
 	rec, ok := s.ModelServices[selection.ServiceID]
@@ -63,7 +68,8 @@ func readModelInferencePlan(s *State, selection modelInferenceSelection, use mod
 		return modelInferencePlan{}, ModelServiceRecord{}, modelRevisionConflict()
 	}
 	m, ok := rec.Models[selection.ModelID]
-	if !ok || m.ID != selection.ModelID || !m.Enabled || !rec.Enabled || !rec.Credential.Configured() || !modelUpstreamID(m.Model) {
+	if !ok || m.ID != selection.ModelID || !m.Enabled || !rec.Enabled || !rec.Credential.Configured() ||
+		!modelUpstreamID(m.Model) || !providernet.ValidTextModelID(rec.ProviderKind, m.Model) {
 		return modelInferencePlan{}, ModelServiceRecord{}, missing()
 	}
 	canonical, err := providernet.ValidateEndpoint(rec.ProviderKind, rec.BaseURL)
@@ -82,17 +88,21 @@ func modelInferenceMessages(use modelInferenceUse, turns []providernet.Message) 
 		return nil, false
 	}
 	out := []providernet.Message{{Role: "system", Content: system}}
+	contextLimit := modelChatContextBytes
+	if use != modelInferenceChat {
+		contextLimit = 4000
+	}
 	total := 0
 	for i, t := range turns {
 		want := "user"
 		if i%2 == 1 {
 			want = "assistant"
 		}
-		if t.Role != want || strings.TrimSpace(t.Content) == "" || !validText(t.Content, 4000) {
+		if t.Role != want || strings.TrimSpace(t.Content) == "" || !validText(t.Content, modelChatTurnBytes) {
 			return nil, false
 		}
 		total += len(t.Content)
-		if total > 12000 {
+		if total > contextLimit {
 			return nil, false
 		}
 		out = append(out, t)

@@ -1,0 +1,57 @@
+.av-download-center { display: grid; gap: 24px; min-width: 0; }
+.av-download-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+  align-items: center;
+  gap: clamp(24px, 5vw, 68px);
+  padding: clamp(20px, 3.5vw, 52px);
+  border: 1px solid var(--ah-line);
+  border-radius: var(--ah-r-card);
+  background: radial-gradient(ellipse at 93% 20%, #20260f, transparent 62%), var(--ah-site);
+}
+.av-download-copy { min-width: 0; }
+.av-download-channel { display: flex; align-items: center; gap: 8px; color: var(--ah-accent); font-weight: 600; }
+.av-download-copy :is(h1,h2) { margin-top: 12px; font-size: clamp(34px, 4.6vw, 62px); line-height: 1.08; letter-spacing: -.04em; }
+.av-download-intro { margin-top: 14px; color: var(--ah-muted); font-size: clamp(16px, 1.6vw, 20px); }
+.av-download-entry { margin-top: 20px; }
+.av-download-entry > p { margin-bottom: 10px; }
+.av-download-release { display: grid; justify-items: start; gap: 8px; min-width: 0; }
+.av-download-release > * { min-width: 0; max-width: 100%; }
+.av-download-facts, .av-desktop-illustration figcaption { color: var(--ah-muted); font-size: .9rem; }
+.av-download-risk, .av-dialog .av-download-risk { color: #ffe4a2; font-size: .9rem; }
+.av-download-status { width: 100%; }
+.av-download-status progress { width: 100%; accent-color: var(--ah-accent); }
+.av-download-technical { width: 100%; color: var(--ah-muted); }
+.av-download-technical code { display: block; overflow-wrap: anywhere; }
+.av-desktop-illustration { display: grid; justify-items: center; gap: 12px; min-width: 0; text-align: center; }
+.av-desktop-illustration img { display: block; width: min(100%, 270px); height: auto; border: 1px solid #444a33; border-radius: 14px; box-shadow: 0 18px 48px #0008; }
+.av-download-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; list-style: none; padding: 0; }
+.av-download-steps li { display: flex; align-items: flex-start; gap: 12px; padding: clamp(14px, 2vw, 23px); border: 1px solid var(--ah-line); border-radius: var(--ah-r-card); background: var(--ah-card); }
+.av-download-steps svg { margin-top: 2px; color: var(--ah-accent); }
+.av-download-steps p, .av-download-faq details p { margin-top: 5px; color: var(--ah-muted); }
+.av-download-steps a { text-decoration: underline; text-underline-offset: 3px; }
+.av-download-faq { margin-bottom: 24px; scroll-margin-top: 80px; }
+.av-download-center summary, .av-device-diagnostics summary { padding-block: 10px; cursor: pointer; }
+.av-node-workspace { display: grid; gap: 18px; --node-accent: var(--ah-accent); }
+.av-node-workspace .node-hero, .av-node-workspace .node-panel { margin: 0; }
+.av-node-workspace .node-panel { border-radius: var(--ah-r-card); }
+.av-node-workspace .node-note, .av-node-workspace .node-confirm { background: var(--ah-field); color: var(--ah-text); }
+.av-node-workspace .node-item.active { border-color: var(--ah-accent); background: #23281a; color: var(--ah-text); }
+.av-node-workspace .button.primary { border-color: transparent; background: var(--ah-accent); color: var(--ah-on-accent); }
+.av-node-workspace .button.primary:hover:not(:disabled) { background: #dcff3d; }
+.av-node-workspace :focus-visible { outline-color: var(--ah-accent); }
+.av-node-workspace #node-pair-title { scroll-margin-top: 84px; }
+.av-node-workspace > .av-button { justify-self: start; }
+.av-download-faq details { border-bottom: 1px solid var(--ah-line); padding: 3px 0 6px; }
+.av-download-faq details p { margin: 0 0 8px; }
+.windows-terms-text { max-height: 260px; overflow: auto; padding: 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--surface-deep); white-space: pre-wrap; overflow-wrap: anywhere; }
+.windows-accept, .av-dialog .windows-accept { display: flex; gap: 8px; align-items: flex-start; font-size: .93rem; margin: 12px 0; }
+.windows-accept input, .av-dialog .windows-accept input { flex: none; width: 18px; height: 18px; margin-top: 3px; accent-color: var(--ah-accent); }
+.av-dialog.av-windows-terms { width: min(590px, calc(100% - 28px)); }
+.av-dialog.av-windows-terms .av-error { color: var(--ah-danger); }
+.av-windows-terms > .av-button { margin: 8px 8px 0 0; }
+
+@media (max-width: 767px) {
+  .av-download-hero, .av-download-steps { grid-template-columns: minmax(0, 1fr); }
+  .av-download-hero { gap: 22px; }
+}

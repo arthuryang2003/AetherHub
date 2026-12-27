@@ -197,7 +197,7 @@ func TestMediaProbeAndScopedEnd(t *testing.T) {
 		t.Run(x, func(t *testing.T) {
 			path := copyFixture(t, x)
 			c := testCred()
-			api := newAPI()
+			api := fixtureAPI()
 			lease := "ngpu_" + strings.Repeat("c", 48)
 			id := "aps_" + strings.Repeat("d", 32)
 			var out bytes.Buffer

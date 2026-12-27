@@ -6,6 +6,8 @@
 
 ## 通用 AI 对话
 
+本节的平台对话接口用于旧 `cookie` 和 `public-bearer` 环境。2.0 `email-cookie` 的个人模型历史通过[主电脑聊天存储](chat-history-v1.md)使用。会话读写明确指定助手和 `X-Chat-Primary-Device`，写入还需操作 ID。
+
 | 请求 | 行为 |
 |---|---|
 | `GET /api/chat/capabilities` | `{providers:[{id,available,model?,daily_limit?,used_today?,remaining_today?}],budget_points:8,success_points:7,unit:"points"}`。`used_today` 是 UTC 已派发数；剩余额度扣除待派发预留。模型不可用时无 model 或配额字段。 |
@@ -21,6 +23,8 @@
 
 ## 注册、邀请和钱包
 
+以下旧注册流程适用于 `public-bearer`。2.0 `email-cookie` 只通过邮箱验证核销管理员签发的一次性邀请码，保留钱包签发接口和 24 小时时效。接入示例见 [集成协议](integration.md#20-邮箱会话与任务历史)。
+
 | 请求 | 行为 |
 |---|---|
 | `GET /api/capabilities` | `registration_available` 表示邀请码注册，`public_registration_available` 表示无邀请码自助注册；两者独立、默认 false。 |
@@ -34,3 +38,13 @@
 `CORE_WALLET_OWNER_USERNAME` 必须是原 file-provisioned 账号；`CORE_INVITE_REGISTRATION=1` 和 `CORE_PUBLIC_REGISTRATION=1` 均需公网 Bearer，默认未设置。自助注册还必须在 Core 配置 `CORE_PUBLIC_REGISTRATION_TRUST_FILE`、在 Next 服务端配置 `AETHER_PUBLIC_REGISTRATION_TRUST_FILE`，使用同一只读随机值文件（64 位小写十六进制，可有一次 LF/CRLF）；不把密钥加载到浏览器或 Caddy。公网只能经 Caddy 访问，Next、Core 不发布宿主端口；Caddy 除去外来 `X-Aether-*`，仅精确注册 POST 按 socket 对端写入 `X-Aether-Client-IP`；Next 只对该路径校验单一地址并以文件值注入 `X-Aether-Registration-Auth`；Core 要求精确单一地址和恒定时间比对匹配的网关凭据，无 `X-Forwarded-For`、直接连接、无证兜底。邀请码注册沿用独立旧限流，不需私有网关头。
 
 自助限流：按 IPv4 地址或 IPv6 /64 每 10 分钟 3 次，全局每 10 分钟 24 次，最多 2 个自助请求同时进入 bcrypt 路径；固定容量内存桶，不持久化地址。数据库按 UTC 日最多新增 48 个自助账号、总共最多 512 个（含已撤销），不挤占邀请专用名额；所有动态账号总计上限 2048（仅处理新建，不删除旧数据）。账户类型标记是旧 JSON 记录的可选字段，无新迁移；关闭注册功能不会令已注册用户无法普通登录。禁止记录/暴露邀请码、口令、网关地址和凭据。非现金积分不可充值、提现、转账、出售或作为价格/供应商发票；原支付能力仍禁用。
+
+## 定点账务兼容
+
+旧 `*_points` 和历史 `*_cents` 字段继续表示整积分。三项免费 CPU 应用新任务始终零预算、零冻结、零扣款。升级前已完成任务及已入账流水按原值读取。升级时尚未完成的三项旧任务继续执行，结算时释放原有未用冻结，保留已入账的消费。
+
+精确金额使用整数 `point_minor`，一整积分等于 100 minor。合并输入、输出 Token 与各自每千 Token 单价的乘积后除以 1000，再向上舍入一次至 1 minor。例 `(2000 × 100 + 1000 × 300) / 1000 = 500` minor，余额 30.00 扣后为 25.00。相同测试单价下，用量 200 输入加 50 输出扣 35 minor，余额 30.00 扣后为 29.65。平台只凭完整有效的供应商用量在授权预留内结算。
+
+钱包和会话均返回 `precision:{"unit":"point_minor","scale":100,"balance_minor":2965,"available_minor":2965,"held_minor":0}`，适用于会话读取、续期和登录响应。钱包的 `items_minor` 按入账先后倒序返回，沿用 `run_id`、`type`、`at`，金额为 `amount_minor`。已入账的模型消费在 `run_id` 中使用独立的 `mb_` 账务标识。钱包的筛选和 `limit` 同样适用于这份精确流水。旧整积分余额和可用余额分别向下取整，旧冻结值为两者之差。旧流水保留能精确表达的整积分条目。`POST /owner/point-codes` 的整积分输入和原有兑换码继续有效。
+
+迁移 `00014_model_billing.sql` 给原流水加可空 `amount_minor`。空值按原金额乘 100 投影，旧序号、金额和时间保留。新增平台价格版本、授权摘要及推理账务字段。冻结、扣款和解冻沿用同一个 PostgreSQL 账本与命名空间锁。Core 保留价格版本和请求回执，超期解冻写入流水并发出脱敏告警。回退先关闭平台受理，持续运行支持本迁移的 Core，确认无未决出站或冻结。写入分数流水后继续使用支持精确账本的二进制。恢复旧快照时须隔离供应商出站，并保留幂等与回执证据。[Core 回退步骤](../services/core/README.md#20-统一模型与平台计费)。

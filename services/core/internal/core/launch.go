@@ -46,6 +46,8 @@ type coreConfig struct {
 	k1knModel               string
 	k1knDailyLimit          int
 	publicBearer            bool
+	emailCookie             bool
+	emailAuth               *emailAuthConfig
 	hopsAccess, k1knAccess  modelAccess
 	gpu                     *gpuConfig
 	trial                   *trialConfig
@@ -65,12 +67,14 @@ func loadCoreConfig(role string) (coreConfig, error) {
 		return c, errors.New("CORE_MODE must be demo or private")
 	}
 	authMode := env("CORE_AUTH_MODE", authModeCookie)
-	if authMode != authModeCookie && authMode != authModePublicBearer {
-		return c, errors.New("CORE_AUTH_MODE must be cookie or public-bearer")
+	if authMode != authModeCookie && authMode != authModePublicBearer && authMode != authModeEmailCookie {
+		return c, errors.New("CORE_AUTH_MODE must be cookie, public-bearer or email-cookie")
 	}
 	c.publicBearer = authMode == authModePublicBearer
-	if c.publicBearer && c.mode != modePrivate {
-		return c, errors.New("CORE_AUTH_MODE=public-bearer requires CORE_MODE=private")
+	c.emailCookie = authMode == authModeEmailCookie
+	publicAccounts := c.publicBearer || c.emailCookie
+	if publicAccounts && c.mode != modePrivate {
+		return c, errors.New("Public account modes require CORE_MODE=private")
 	}
 	if c.mode == modePrivate && strings.TrimSpace(c.dsn) == "" {
 		return c, errors.New("DATABASE_URL is required in private mode")
@@ -86,8 +90,11 @@ func loadCoreConfig(role string) (coreConfig, error) {
 		if err != nil || p.Hostname() == "" || (p.Scheme != "http" && p.Scheme != "https") || p.User != nil || p.Path != "" || p.RawQuery != "" || p.ForceQuery || p.Fragment != "" {
 			return c, errors.New("invalid PLATFORM_ORIGIN")
 		}
-		if c.publicBearer && p.Scheme != "https" {
-			return c, errors.New("CORE_AUTH_MODE=public-bearer requires HTTPS PLATFORM_ORIGIN")
+		if publicAccounts && p.Scheme != "https" {
+			return c, errors.New("Public account modes require HTTPS PLATFORM_ORIGIN")
+		}
+		if c.emailCookie && !isLoopback(p.Hostname()) && c.origin != "https://deepaichain.net" {
+			return c, errors.New("email-cookie requires the approved independent origin or HTTPS loopback")
 		}
 		if (c.mode == modeDemo || p.Scheme != "https") && !isLoopback(p.Hostname()) {
 			return c, errors.New("PLATFORM_ORIGIN requires HTTPS outside localhost; demo mode requires a loopback origin")
@@ -98,11 +105,17 @@ func loadCoreConfig(role string) (coreConfig, error) {
 				return c, err
 			}
 		}
-		c.modelServices, err = loadModelServicesConfig(c.accounts, c.publicBearer)
+		if c.emailCookie {
+			c.emailAuth, err = loadEmailAuthConfig(p, c.accounts)
+			if err != nil {
+				return c, err
+			}
+		}
+		c.modelServices, err = loadModelServicesConfig(c.accounts, publicAccounts)
 		if err != nil {
 			return c, err
 		}
-		c.nodesEnabled, c.nodeOperator, err = loadNodeAccess(c.accounts, c.publicBearer)
+		c.nodesEnabled, c.nodeOperator, err = loadNodeAccess(c.accounts, publicAccounts)
 		if err != nil {
 			return c, err
 		}
@@ -137,7 +150,7 @@ func loadCoreConfig(role string) (coreConfig, error) {
 		}
 		testDir, testPin, policy := os.Getenv("CORE_WINDOWS_TEST_DOWNLOAD_DIR"), os.Getenv("CORE_WINDOWS_TEST_APPROVAL_SHA256"), os.Getenv("CORE_WINDOWS_TEST_DISTRIBUTION_POLICY")
 		if testDir != "" || testPin != "" || policy != "" {
-			if len(c.nodeDownloads) != 0 || !c.publicBearer || c.mode != modePrivate || strings.TrimSpace(c.dsn) == "" ||
+			if len(c.nodeDownloads) != 0 || !publicAccounts || c.mode != modePrivate || strings.TrimSpace(c.dsn) == "" ||
 				!c.nodesEnabled || !c.nodeGPUWindowsOnly || os.Getenv("CORE_NODE_GPU_ENABLED") != "1" ||
 				policy != windowsTestPolicy {
 				return c, errors.New("Windows test download requires exclusive public PostgreSQL and the approved multiuser opt-in policy")
@@ -147,8 +160,11 @@ func loadCoreConfig(role string) (coreConfig, error) {
 				return c, err
 			}
 		}
-		if len(c.nodeDownloads) != 0 && !c.publicBearer {
-			return c, errors.New("approved Windows downloads require public bearer mode")
+		if len(c.nodeDownloads) != 0 && !publicAccounts {
+			return c, errors.New("approved Windows downloads require a public account mode")
+		}
+		if artifact, ok := c.nodeDownloads["windows"]; c.emailCookie && ok && !artifact.approvedForInternalWindows() {
+			return c, errors.New("email-cookie Windows downloads require the approved signed installer or the dedicated CUDA unsigned-test package")
 		}
 		if c.nodeGPUSuspended && c.nodeDownloads["windows"].View.Profile == "cuda" {
 			return c, errors.New("GPU-sealed rollout cannot serve CUDA installers")
@@ -157,9 +173,11 @@ func loadCoreConfig(role string) (coreConfig, error) {
 		if err != nil {
 			return c, err
 		}
-		c.publicRegistration, err = loadPublicRegistration(c.accounts, c.wallet, c.publicBearer)
-		if err != nil {
-			return c, err
+		if !c.emailCookie {
+			c.publicRegistration, err = loadPublicRegistration(c.accounts, c.wallet, c.publicBearer)
+			if err != nil {
+				return c, err
+			}
 		}
 		c.gpu, err = loadGPUConfig(c.accounts)
 		if err != nil {
@@ -169,7 +187,7 @@ func loadCoreConfig(role string) (coreConfig, error) {
 		if err != nil {
 			return c, err
 		}
-		if (c.nodesEnabled || c.publicRegistration != nil) && (c.trial != nil || c.gpu != nil) {
+		if (c.nodesEnabled || c.publicRegistration != nil || c.emailCookie) && (c.trial != nil || c.gpu != nil) {
 			return c, errors.New("current public registration or node execution requires historical GPU and trial providers to be disabled")
 		}
 		if !c.nodesEnabled && c.nodeDownloads["windows"].View.Profile == "cuda" {
@@ -226,7 +244,7 @@ func loadCoreConfig(role string) (coreConfig, error) {
 		if err != nil {
 			return c, err
 		}
-		if c.publicBearer {
+		if publicAccounts {
 			started := time.Now().UTC()
 			if c.hops != nil {
 				c.hopsAccess, err = loadPublicModelAccess("HOPSAPI", c.accounts, started)
@@ -269,13 +287,22 @@ func launch(role string) error {
 	if err != nil {
 		return err
 	}
+	return serveCore(role, cfg, nil)
+}
+
+func serveCore(role string, cfg coreConfig, wrap func(http.Handler) http.Handler) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	startup, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	var store Store
+	var err error
 	if cfg.dsn != "" {
-		store, err = OpenPGStoreMode(startup, cfg.dsn, cfg.mode)
+		namespace := cfg.mode
+		if cfg.emailCookie {
+			namespace = authModeEmailCookie
+		}
+		store, err = OpenPGStoreMode(startup, cfg.dsn, namespace)
 	} else {
 		store, err = OpenFileStore(env("STATE_PATH", "./data/core.json"))
 	}
@@ -287,7 +314,7 @@ func launch(role string) error {
 		Store: store, Runtime: cfg.studio, Assistant: cfg.assistant,
 		Hops: cfg.hops, HopsModel: cfg.hopsModel, HopsDailyLimit: cfg.hopsDailyLimit,
 		K1KN: cfg.k1kn, K1KNModel: cfg.k1knModel, K1KNDailyLimit: cfg.k1knDailyLimit,
-		publicModelMode: cfg.publicBearer, hopsAccess: cfg.hopsAccess, k1knAccess: cfg.k1knAccess,
+		publicModelMode: cfg.publicBearer || cfg.emailCookie, emailCookie: cfg.emailCookie, hopsAccess: cfg.hopsAccess, k1knAccess: cfg.k1knAccess,
 	}
 	if role == "worker" {
 		engine.RunWorker(ctx)
@@ -301,6 +328,13 @@ func launch(role string) error {
 			return errors.New("model-service credential storage authentication failed")
 		}
 	}
+	if cfg.emailAuth != nil && cfg.emailAuth.operatorEmail != "" {
+		pg := store.(*PGStore)
+		entry := cfg.accounts.users[cfg.emailAuth.operatorUsername]
+		if err := pg.provisionEmailOperator(startup, cfg.emailAuth.operatorEmail, entry, engine.now()); err != nil {
+			return errors.New("failed to provision the configured email operator")
+		}
+	}
 	if err := cfg.accounts.grantInitialPoints(startup, store, engine.now()); err != nil {
 		return errors.New("failed to initialize private tenant point grants")
 	}
@@ -312,7 +346,30 @@ func launch(role string) error {
 		defer func() { workerCancel(); <-done }()
 	}
 	log.Printf("core API started in %s mode; payment integrations are disabled", cfg.mode)
-	return serve(ctx, cfg.addr, (&API{Engine: engine, ModelServices: cfg.modelServices, Assistant: cfg.assistant, Studio: cfg.studio, Origin: cfg.origin, PrivateAccounts: cfg.accounts, PublicBearer: cfg.publicBearer, GPU: cfg.gpu, Trial: cfg.trial, Wallet: cfg.wallet, RegistrationEnabled: cfg.registration, PublicRegistration: cfg.publicRegistration, NodesEnabled: cfg.nodesEnabled, NodeGPUWindowsOnly: cfg.nodeGPUWindowsOnly, NodeGPUSuspended: cfg.nodeGPUSuspended, NodeOperator: cfg.nodeOperator, NodeDownloads: cfg.nodeDownloads}).Handler())
+	api := &API{Engine: engine, ModelServices: cfg.modelServices, Assistant: cfg.assistant, Studio: cfg.studio, Origin: cfg.origin, PrivateAccounts: cfg.accounts, PublicBearer: cfg.publicBearer, EmailAuth: cfg.emailAuth, GPU: cfg.gpu, Trial: cfg.trial, Wallet: cfg.wallet, RegistrationEnabled: cfg.registration, PublicRegistration: cfg.publicRegistration, NodesEnabled: cfg.nodesEnabled, NodeGPUWindowsOnly: cfg.nodeGPUWindowsOnly, NodeGPUSuspended: cfg.nodeGPUSuspended, NodeOperator: cfg.nodeOperator, NodeDownloads: cfg.nodeDownloads}
+	if pg, ok := store.(*PGStore); api.publicAccounts() && ok {
+		reviewCtx, stopReview := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			pg.runModelBillingReview(reviewCtx)
+		}()
+		defer func() { stopReview(); <-done }()
+	}
+	if pg, ok := store.(*PGStore); api.emailMode() && ok {
+		historyCtx, stopHistory := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			api.runDeviceSessionHistory(historyCtx, pg)
+		}()
+		defer func() { stopHistory(); <-done }()
+	}
+	handler := api.Handler()
+	if wrap != nil {
+		handler = wrap(handler)
+	}
+	return serve(ctx, cfg.addr, handler)
 }
 func serve(ctx context.Context, addr string, h http.Handler) error {
 	// SSE streams use the request context, not a short global write timeout.

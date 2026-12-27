@@ -16,19 +16,23 @@ import (
 )
 
 type modelInferenceInput struct {
-	Purpose   modelInferenceUse
-	ServiceID string
-	ModelID   string
-	Revision  uint64
-	Key       string
-	Issued    time.Time
-	Messages  []providernet.Message
+	Purpose        modelInferenceUse
+	ServiceID      string
+	ModelID        string
+	Revision       uint64
+	Key            string
+	Issued         time.Time
+	Messages       []providernet.Message
+	Scope          string
+	ConversationID string
+	Authorization  modelAuthorization
 }
 
 type modelInferenceOutput struct {
-	Text                string              `json:"text"`
-	Usage               *modelDispatchUsage `json:"usage,omitempty"`
-	WalletPointsCharged int64               `json:"wallet_points_charged"`
+	Text                string               `json:"text"`
+	Usage               *modelDispatchUsage  `json:"usage,omitempty"`
+	WalletPointsCharged *int64               `json:"wallet_points_charged,omitempty"`
+	Billing             *modelBillingReceipt `json:"billing,omitempty"`
 }
 
 func (a *API) modelInferenceStore() *PGStore {
@@ -36,7 +40,11 @@ func (a *API) modelInferenceStore() *PGStore {
 		return nil
 	}
 	p, ok := a.Engine.Store.(*PGStore)
-	if !ok || p.namespace != "private" {
+	namespace := modePrivate
+	if a.emailMode() {
+		namespace = authModeEmailCookie
+	}
+	if !ok || p.namespace != namespace {
 		return nil
 	}
 	return p
@@ -64,29 +72,46 @@ func modelInferenceSafeError(err error) error {
 	return problem(503, "model_dispatch_storage_unavailable", "Provider attempt storage is temporarily unavailable")
 }
 
-func modelInferenceDecode(w http.ResponseWriter, body io.ReadCloser, serviceID string, test bool) (modelInferenceInput, error) {
-	var input modelInferenceInput
+func readModelObject(w http.ResponseWriter, body io.ReadCloser, limit int64, fields ...string) (map[string]json.RawMessage, error) {
 	// Escaped Unicode/control characters can occupy 6 JSON bytes per input
 	// byte. The separate decoded text/message caps are always enforced.
-	raw, err := io.ReadAll(http.MaxBytesReader(w, body, 80*1024))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, body, limit))
 	if err != nil || !utf8.Valid(raw) {
-		return input, modelServiceInvalid()
-	}
-	fields := []string{"purpose", "model_service", "consent", "idempotency_key", "messages"}
-	if test {
-		fields = []string{"model_id", "revision", "consent", "idempotency_key", "text"}
+		return nil, modelServiceInvalid()
 	}
 	in, ok := decodeUniqueJSONObject(raw, fields)
 	if !ok {
-		return input, modelServiceInvalid()
+		return nil, modelServiceInvalid()
+	}
+	return in, nil
+}
+
+func decodeInferenceSelection(raw json.RawMessage, input *modelInferenceInput) bool {
+	ref, ok := decodeUniqueJSONObject(raw, []string{"scope", "service_id", "model_id", "revision"})
+	return ok && modelRequired(ref, "scope", &input.Scope) && (input.Scope == modelScopePersonal || input.Scope == modelScopePlatform) &&
+		modelRequired(ref, "service_id", &input.ServiceID) && nodeOpaque(input.ServiceID, "ms_") &&
+		modelRequired(ref, "model_id", &input.ModelID) && nodeOpaque(input.ModelID, "mm_") &&
+		modelRequired(ref, "revision", &input.Revision) && modelRevision(input.Revision)
+}
+
+func modelInferenceDecode(w http.ResponseWriter, body io.ReadCloser, serviceID string, test bool) (modelInferenceInput, error) {
+	input := modelInferenceInput{Scope: modelScopePersonal}
+	fields := []string{"purpose", "model_service", "consent", "idempotency_key", "messages", "conversation_id", "authorization"}
+	if test {
+		fields = []string{"model_id", "revision", "consent", "idempotency_key", "text"}
+	}
+	in, err := readModelObject(w, body, 384*1024, fields...)
+	if err != nil {
+		return input, err
 	}
 	var consent bool
-	if !modelField(in, "consent", &consent) || !consent {
-		return input, problem(400, "model_consent_required", "Explicit consent to send text and accept possible provider fees is required")
+	if in["consent"] != nil && (!modelRequired(in, "consent", &consent) || !consent) {
+		return input, modelConsentRequired()
 	}
-	if !modelField(in, "idempotency_key", &input.Key) {
+	if !modelRequired(in, "idempotency_key", &input.Key) {
 		return input, modelServiceInvalid()
 	}
+	var ok bool
 	input.Issued, ok = modelDispatchKeyTime(input.Key)
 	if !ok {
 		return input, problem(400, "invalid_model_dispatch_key", "Inference attempt identifier is expired or invalid")
@@ -99,15 +124,23 @@ func modelInferenceDecode(w http.ResponseWriter, body io.ReadCloser, serviceID s
 		input.Purpose, input.ServiceID = modelInferenceTest, serviceID
 		input.Messages = []providernet.Message{{Role: "user", Content: text}}
 	} else {
-		var scope string
-		ref, ok := decodeUniqueJSONObject(in["model_service"], []string{"scope", "service_id", "model_id", "revision"})
-		if !ok || !modelField(ref, "scope", &scope) || scope != modelScopePersonal || !modelField(ref, "service_id", &input.ServiceID) || !modelField(ref, "model_id", &input.ModelID) || !modelField(ref, "revision", &input.Revision) || !modelField(in, "purpose", &input.Purpose) {
+		if !decodeInferenceSelection(in["model_service"], &input) || !modelRequired(in, "purpose", &input.Purpose) {
 			return input, modelServiceInvalid()
 		}
 		switch input.Purpose {
 		case modelInferenceChat, modelInferenceCopy, modelInferenceLiveText:
 		default:
 			return input, modelServiceInvalid()
+		}
+		if in["conversation_id"] != nil && (!modelRequired(in, "conversation_id", &input.ConversationID) || !modelConversationID(input.ConversationID)) {
+			return input, modelServiceInvalid()
+		}
+		if input.Scope == modelScopePlatform || in["authorization"] != nil {
+			auth, ok := decodeUniqueJSONObject(in["authorization"], []string{"id", "price_version", "max_charge_minor"})
+			if !ok || !modelRequired(auth, "id", &input.Authorization.ID) || !nodeOpaque(input.Authorization.ID, "ma_") ||
+				input.ConversationID == "" || !decodeAuthorizationBudget(auth, input.Scope, &input.Authorization) {
+				return input, modelAuthorizationRequired()
+			}
 		}
 		var records []json.RawMessage
 		if err := json.Unmarshal(in["messages"], &records); err != nil || len(records) < 1 || len(records) > 9 {
@@ -121,6 +154,9 @@ func modelInferenceDecode(w http.ResponseWriter, body io.ReadCloser, serviceID s
 			}
 			input.Messages = append(input.Messages, turn)
 		}
+	}
+	if !consent && (input.Scope == modelScopePlatform || input.Authorization.ID == "") {
+		return input, modelConsentRequired()
 	}
 	if !nodeOpaque(input.ServiceID, "ms_") || !nodeOpaque(input.ModelID, "mm_") || !modelRevision(input.Revision) {
 		return input, modelServiceInvalid()
@@ -151,16 +187,30 @@ func (a *API) modelInferenceSubmit(c *gin.Context, serviceID string, test bool) 
 func (a *API) runModelInference(c *gin.Context, p *PGStore, input modelInferenceInput) (modelInferenceOutput, error) {
 	var out modelInferenceOutput
 	var plan modelInferencePlan
+	var actor ModelServiceScope
 	var credential string
+	maxOutput := modelShortOutputTokens
+	platform := input.Scope == modelScopePlatform
+	fingerprintData, _ := json.Marshal([]any{"model-request", input.Scope, input.Purpose, input.ServiceID, input.ModelID,
+		input.Revision, input.ConversationID, input.Authorization.Version, input.Authorization.MaxCharge, input.Messages})
+	fingerprint := a.ModelServices.cipher.dispatchFingerprint(fingerprintData)
 	// A commit that fails or is ambiguous is never eligible to send. Only
 	// the caller that freshly inserted and observed successful commit can send.
 	ctx, stop := context.WithTimeout(c.Request.Context(), 3*time.Second)
 	err := p.modelDispatchTx(ctx, true, func(tx pgx.Tx, s *State) error {
-		scope, err := a.modelServiceScope(c, s, modelScopePersonal)
+		var err error
+		actor, err = a.modelServiceScope(c, s, modelScopePersonal)
 		if err != nil {
 			return err
 		}
-		sel := modelInferenceSelection{Scope: scope, ServiceID: input.ServiceID, ModelID: input.ModelID, ReviewedRevision: input.Revision}
+		at := a.Engine.now().UTC().Truncate(time.Microsecond)
+		if err := p.modelDispatchAvailable(ctx, tx, actor, input.Key, input.Issued, at, fingerprint); err != nil {
+			return err
+		}
+		sel, err := modelSelection(input, actor, a)
+		if err != nil {
+			return err
+		}
 		var rec ModelServiceRecord
 		plan, rec, err = readModelInferencePlan(s, sel, input.Purpose)
 		if err != nil {
@@ -169,11 +219,42 @@ func (a *API) runModelInference(c *gin.Context, p *PGStore, input modelInference
 		if err := a.ModelServices.checkProviderOrigin(plan.Target); err != nil {
 			return err
 		}
-		credential, err = a.ModelServices.cipher.Open(scope, rec.ID, plan.Target, rec.Credential)
+		if input.Authorization.ID != "" {
+			var valid bool
+			err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM core_model_authorizations
+				WHERE namespace=$1 AND id_digest=$2 AND session_digest=$3 AND selection_digest=$4 AND expires_at>$5)`,
+				p.namespace, digest(input.Authorization.ID), digest(a.sessionToken(c.Request)),
+				a.modelAuthorizationSelection(input), at).Scan(&valid)
+			if err != nil {
+				return err
+			}
+			if !valid {
+				return modelAuthorizationRequired()
+			}
+		}
+		credential, err = a.ModelServices.cipher.Open(sel.Scope, rec.ID, plan.Target, rec.Credential)
 		if err != nil || !modelAPIKey(credential) {
 			return problem(503, "model_credential_unavailable", "Provider credential unavailable")
 		}
-		return p.insertModelDispatch(ctx, tx, plan, input.Key, input.Issued, a.Engine.now())
+		if input.Purpose == modelInferenceChat && modelPlatformPreset(plan.Target.ProviderKind) {
+			maxOutput = modelChatOutputTokens
+		}
+		if !platform {
+			return p.createModelDispatch(ctx, tx, actor, plan, input.Key, input.Issued, at, fingerprint, nil)
+		}
+		if !modelPlatformPreset(plan.Target.ProviderKind) {
+			return platformUnavailable()
+		}
+		price, err := a.platformPriceForPlan(ctx, p, tx, plan, input.Authorization.Version)
+		if err != nil {
+			return err
+		}
+		maxOutput, err = billedModelOutputCap(input, price.Pricing, maxOutput)
+		if err != nil {
+			return err
+		}
+		hold := modelBillingHold{price, input.Authorization.MaxCharge, at.Add(modelDispatchPending + a.ModelServices.reviewTTL)}
+		return p.reserveModelBilling(ctx, tx, actor, plan, input, at, fingerprint, hold)
 	})
 	stop()
 	if err != nil {
@@ -185,15 +266,24 @@ func (a *API) runModelInference(c *gin.Context, p *PGStore, input modelInference
 	// a signout/config change occurs but its answer may then not be published.
 	providerCtx, cancel := context.WithTimeout(c.Request.Context(), modelDispatchTimeout)
 	var raw providernet.ChatResponse
-	if providerCtx.Err() == nil {
-		raw, err = a.ModelServices.inference.Chat(providerCtx, providernet.Endpoint{Preset: plan.Target.ProviderKind, BaseURL: plan.Target.BaseURL, APIKey: credential}, providernet.ChatRequest{Model: plan.RemoteModel, Messages: input.Messages, MaxOutputTokens: 600})
+	notSent := providerCtx.Err() != nil
+	if !notSent {
+		raw, err = a.ModelServices.inference.Chat(providerCtx, providernet.Endpoint{Preset: plan.Target.ProviderKind, BaseURL: plan.Target.BaseURL, APIKey: credential}, providernet.ChatRequest{
+			Model: plan.RemoteModel, Messages: input.Messages, MaxOutputTokens: maxOutput, PlatformBilling: platform,
+		})
 	}
-	confirmed := err == nil && providerCtx.Err() == nil && validText(raw.Text, 8000) && strings.TrimSpace(raw.Text) != "" && !strings.Contains(raw.Text, credential)
+	definitelyFailed := notSent || providerRejectedBeforeExecution(err)
+	confirmed := err == nil && providerCtx.Err() == nil && validText(raw.Text, modelChatReplyBytes) && strings.TrimSpace(raw.Text) != "" && !strings.Contains(raw.Text, credential)
 	cancel()
 	credential = ""
 	var usage *modelDispatchUsage
-	if confirmed {
+	// A decoded provider receipt is independent of the browser and its reply.
+	// The paid cap applies to all reported output, including Gemini thoughts.
+	if err == nil && (platform || confirmed) {
 		usage = checkedModelDispatchUsage(raw.Usage)
+		if usage != nil && (platform || plan.Target.ProviderKind != "gemini") && usage.OutputTokens > maxOutput {
+			usage = nil
+		}
 	}
 
 	// Best-effort terminal write is independent of a disconnected browser;
@@ -202,21 +292,40 @@ func (a *API) runModelInference(c *gin.Context, p *PGStore, input modelInference
 	finishCtx, stopFinish := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 3*time.Second)
 	defer stopFinish()
 	var stored, publish bool
+	var billing *modelBillingReceipt
 	err = p.modelDispatchTx(finishCtx, true, func(tx pgx.Tx, s *State) error {
 		scope, err := a.modelServiceScope(c, s, modelScopePersonal)
-		if err == nil && scope == plan.Selection.Scope {
-			current, _, checkErr := readModelInferencePlan(s, plan.Selection, plan.Use)
-			publish = checkErr == nil && current == plan
+		if err == nil && scope == actor {
+			if platform {
+				publish = true
+			} else {
+				current, _, checkErr := readModelInferencePlan(s, plan.Selection, plan.Use)
+				publish = checkErr == nil && current == plan
+			}
 		}
 		// The original validated admission scopes bookkeeping even if the
 		// caller revoked its session in the meantime. No output text is saved.
-		stored, err = p.finishModelDispatch(finishCtx, tx, plan.Selection.Scope, input.Key, a.Engine.now(), confirmed, usage)
+		if platform {
+			billing, err = p.finishModelBilling(finishCtx, tx, actor, input.Key, a.Engine.now(), usage, definitelyFailed)
+			stored = billing != nil
+		} else {
+			stored, err = p.finishModelDispatch(finishCtx, tx, actor, input.Key, a.Engine.now(), confirmed, usage)
+		}
 		return err
 	})
+	if platform && err == nil && stored && billing.Status == "released" {
+		return out, problem(502, "model_connection_failed", "The provider rejected the request before execution")
+	}
 	if !confirmed || err != nil || !stored || !publish || c.Request.Context().Err() != nil {
 		return out, modelInferenceUnknown()
 	}
-	return modelInferenceOutput{Text: raw.Text, Usage: usage}, nil
+	if platform {
+		if billing.Status != "settled" {
+			return out, modelInferenceUnknown()
+		}
+		return modelInferenceOutput{Text: raw.Text, Usage: usage, Billing: billing}, nil
+	}
+	return modelInferenceOutput{Text: raw.Text, Usage: usage, WalletPointsCharged: new(int64)}, nil
 }
 
 func (a *API) modelInferenceStatus(c *gin.Context) {

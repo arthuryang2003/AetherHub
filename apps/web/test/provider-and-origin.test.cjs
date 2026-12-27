@@ -12,7 +12,142 @@ const {chatBlocks,chatInline}=require('../app/chat-markdown.ts');
 const {chatContainsAck,chatEnterSends,chatProviderCanSend,chatTextBytes,chatTextLimit,chatStatusIsPending}=require('../app/chat-policy.ts');
 const {registrationFields}=require('../app/registration-policy.ts');
 const {verifyNodeRelease,nodeUserCode,nodeTextBytes,nodeActiveTask,nodePngSource}=require('../app/node-policy.ts');
+const {createCookieSession,readEmailSession,RENEW_WHEN_LEFT}=require('../app/cookie-session.ts');
+const {authProblem,codeInput,emailInput,readChallenge}=require('../app/email-auth-policy.ts');
+const {readWindowsPackage,verifiedWindowsRelease,windowsDownloadLimit,windowsReleaseFor,windowsReleaseKey}=require('../app/windows-download-policy.ts');
+const {prefillDraft,prepareWorkflow,workflowFor}=require('../app/v2-workflow-policy.ts');
 const policy=(studio,disable)=>platform=>studioPolicy(platform,new URL(studio),disable==='1');
+
+test('email input and challenge follow the Core mailbox, OTP and delivery contract', () => {
+  assert.equal(emailInput('  Alex.Test+tag@Example.X  '), 'alex.test+tag@example.x');
+  for (const invalid of ['.a@b.test', 'a..b@c.test', 'a@-b.test', 'a@b.test@c.test', '用户@b.test']) {
+    assert.equal(emailInput(invalid), null);
+  }
+  assert.equal(codeInput('验证码 ０１２-３４５'), '012345');
+  const response = {challenge_id: 'ech_fixture', expires_in: 600, resend_after: 60, delivery: 'unknown'};
+  assert.deepEqual(readChallenge(response, 'alex@example.test', 1000), {
+    id: 'ech_fixture', email: 'alex@example.test', expiresAt: 601000, resendAt: 61000, delivery: 'unknown',
+  });
+  assert.equal(readChallenge({...response, delivery: 'failed'}, 'alex@example.test', 1000), null);
+  assert.equal(authProblem({status: 429, retryAfter: 5}, 'start', 1000).waitUntil, 6000);
+  assert.equal(authProblem({status: 400, code: 'code_expired'}, 'verify').next, 'resend');
+  for (const code of ['invite_required', 'invalid_invite']) {
+    assert.equal(authProblem({status: 400, code}, 'verify').next, 'invite');
+  }
+});
+
+test('internal Windows release selection requires the internal channel, a member and a supported signature profile', () => {
+  const digest = 'a'.repeat(64);
+  const approved = {platform: 'windows', arch: 'amd64', url: '/api/node/downloads/windows', version: '2.0.0',
+    profile: 'base', channel: 'internal-test', size_bytes: windowsDownloadLimit, sha256: digest,
+    terms_version: 'internal-qa', terms_sha256: digest, manifest_sha256: digest};
+  const legacy = {...approved, channel: undefined};
+  assert.equal(windowsReleaseFor([approved], true, true), approved);
+  assert.equal(windowsReleaseFor([approved], true, false), undefined);
+  assert.equal(windowsReleaseFor([legacy], true, true), undefined);
+  assert.equal(windowsReleaseFor([legacy], false, false), legacy);
+  assert.notEqual(windowsReleaseKey(approved), windowsReleaseKey(legacy));
+  assert.equal(verifiedWindowsRelease({...approved, unsigned: true}), null);
+  assert.equal(verifiedWindowsRelease({...approved, size_bytes: windowsDownloadLimit + 1}), null);
+  assert.equal(verifiedWindowsRelease({...approved, url: approved.url + '?bypass=1'}), null);
+  const unsigned = {...approved, profile: 'cuda-unsigned-test', unsigned: true, distribution_policy: 'active-registered-opt-in-v1'};
+  assert.equal(windowsReleaseFor([unsigned], true, true), unsigned);
+  assert.equal(verifiedWindowsRelease({...unsigned, distribution_policy: undefined}), null);
+});
+
+test('Windows package transfer counts received bytes, rejects short and oversized bodies and cancels overflow', async () => {
+  const body = (...chunks) => new ReadableStream({start(controller) {
+    for (const chunk of chunks) controller.enqueue(Uint8Array.from(chunk));
+    controller.close();
+  }});
+  const progress = [];
+  assert.deepEqual(await readWindowsPackage(body([1], [2, 3, 4]), 4, value => progress.push(value)), Uint8Array.of(1, 2, 3, 4));
+  assert.deepEqual(progress, [25, 100]);
+  await assert.rejects(readWindowsPackage(body([1]), 2, () => {}), /下载不完整/);
+  let canceled = false;
+  const overflow = new ReadableStream({start(controller) {controller.enqueue(Uint8Array.of(1, 2));}, cancel() {canceled = true;}});
+  await assert.rejects(readWindowsPackage(overflow, 1, () => {}), /大小不符/);
+  assert.equal(canceled, true);
+});
+
+test('workflow preparation enforces code points, UTF-8, required sources and raw line breaks before creating an instance', () => {
+  const copy = {id: 'copywriter', name: '商品文案', kind: 'copy'};
+  const draft = {name: '', product: '🧪'.repeat(120), script: ''};
+  assert.deepEqual(prepareWorkflow(copy, workflowFor(copy.id), draft).errors, {});
+  assert.match(prepareWorkflow(copy, workflowFor(copy.id), {...draft, product: draft.product + '字'}).errors.product, /121 字 \/ 483 字节/);
+  assert.match(prepareWorkflow(copy, workflowFor(copy.id), {...draft, name: '字'.repeat(67)}).errors.name, /200 字节/);
+  assert.match(prepareWorkflow(copy, workflowFor(copy.id), {...draft, script: '字'.repeat(1501)}).errors.script, /1500 字/);
+  const knowledge = {id: 'knowledge-digest', name: '知识检索摘要', kind: 'offline'};
+  const source = '\n  原始标题\n\n保修需要订单号。\n  ';
+  assert.equal(prepareWorkflow(knowledge, workflowFor(knowledge.id), {...draft, script: source}).instance.config.script, source);
+  assert.match(prepareWorkflow(knowledge, workflowFor(knowledge.id), {...draft, script: '\n   \t'}).errors.script, /请粘贴/);
+  assert.match(prepareWorkflow(knowledge, workflowFor(knowledge.id), {...draft, script: '字'.repeat(8001)}).errors.script, /24000 字节/);
+  assert.match(prepareWorkflow(knowledge, workflowFor(knowledge.id), {...draft, script: '&'.repeat(5500)}).errors.script, /编码后的来源/);
+  assert.deepEqual(prepareWorkflow(knowledge, workflowFor(knowledge.id), {...draft, script: 'a'.repeat(12000)}).errors, {});
+});
+
+test('manual and recommended offline workflows feed the topic without replacing any saved draft fields', () => {
+  const csv = {id: 'csv-insights', name: 'CSV 数据洞察', kind: 'offline'};
+  const blank = {name: '', product: '', script: ''};
+  const manual = prefillDraft(csv, blank, '比较销售数据');
+  assert.deepEqual(manual, {...blank, product: '比较销售数据'});
+  assert.deepEqual(prefillDraft(csv, blank, '比较销售数据', {name: csv.name, product: csv.name, script: '不是 CSV'}), {...manual, name: csv.name});
+  const saved = {name: '自定义任务', product: '分析地区', script: '地区,销售额\n北方,42\n'};
+  assert.deepEqual(prefillDraft(csv, saved, '新的分析要求', {name: csv.name, product: '另一个主题', script: '别的正文'}), saved);
+  const copy = {id: 'copywriter', name: '商品文案', kind: 'copy'};
+  assert.equal(prefillDraft(copy, blank, '请用简洁语气').script, '请用简洁语气');
+  assert.equal(prefillDraft(copy, blank, '请用简洁语气', {script: '推荐生成的成稿'}).script, '请用简洁语气');
+  assert.equal(prefillDraft(copy, blank, '', {product: '字'.repeat(121)}).product.length, 121);
+});
+
+test('cookie renewal preserves the actor and an account change invalidates outstanding reads', async () => {
+  const now = Date.parse('2027-01-01T00:00:00Z');
+  const expiry = ms => new Date(now + ms).toISOString();
+  const account = (tenant, expires_at) => ({
+    tenant_id: tenant, display_name: tenant, balance_points: 30, available_points: 30, unit: 'points', demo: false, expires_at,
+  });
+  const first = account('fixture-a', expiry(RENEW_WHEN_LEFT - 1));
+  const renewed = account('fixture-a', expiry(7 * 86400000));
+  const switched = account('fixture-b', renewed.expires_at);
+  let read = async () => first;
+  let writes = 0;
+  const state = createCookieSession({
+    read: () => read(),
+    renew: async () => {writes++; return renewed;},
+    end: async () => {},
+    exclusive: async task => {await task(); return true;},
+    now: () => now,
+    later: () => 1,
+    cancel: () => {},
+  });
+  assert.throws(() => readEmailSession({...first, session_token: 'synthetic-should-be-rejected'}));
+  await state.restore();
+  const actor = state.actor();
+  const requests = state.requestSignal();
+  await state.keep();
+  assert.equal(writes, 1);
+  assert.equal(state.actor(), actor);
+  assert.equal(state.requestSignal(), requests);
+  assert.equal(requests.aborted, false);
+  assert.equal(state.snapshot().session.expires_at, renewed.expires_at);
+
+  let resolve;
+  read = () => new Promise(done => {resolve = done;});
+  const outstanding = state.check();
+  const release = resolve;
+  read = async () => switched;
+  const changing = state.changedElsewhere();
+  assert.equal(state.snapshot().session, null);
+  assert.equal(requests.aborted, true);
+  await changing;
+  release(first);
+  assert.equal(await outstanding, false);
+  assert.notEqual(state.actor(), actor);
+  assert.equal(state.requestSignal().aborted, false);
+  assert.equal(state.snapshot().session.tenant_id, 'fixture-b');
+  await state.signOut();
+  assert.equal(state.snapshot().session, null);
+});
 
 test('providers are independently enabled and never implicitly selected',()=>{
   assert.deepEqual(modelOptions(null).map(x=>x.available),[false,false]);
@@ -298,8 +433,8 @@ test('BYOK inference requires exact personal scope, current-looking version, con
   assert.equal(validModelInference({...validInference,purpose:'copy',messages:[validInference.messages[0]]}),true);
   assert.equal(validModelInference({...validInference,purpose:'livetalking_text',messages:[validInference.messages[0]]}),true);
   assert.equal(validModelInferenceTest({model_id:sourceRef.model_id,revision:7,consent:true,idempotency_key:inferenceKey,text:'只发送这句。'}),true);
-  for(const change of [{consent:false},{idempotency_key:'mi_short'},{model_service:{...sourceRef,scope:'platform'}},{model_service:{...sourceRef,revision:0}},{messages:[{role:'system',content:'not permitted'}]},{messages:[{role:'user',content:'🙂'.repeat(1001)}]},{messages:[{role:'user',content:'  '}]},{messages:[{role:'assistant',content:'not the first turn'}]},{purpose:'copy'}])assert.equal(validModelInference({...validInference,...change}),false);
-  const long=Array.from({length:9},(_,i)=>({role:i%2?'assistant':'user',content:'猫'.repeat(1000)}));
+  for(const change of [{consent:false},{idempotency_key:'mi_short'},{model_service:{...sourceRef,scope:'platform'}},{model_service:{...sourceRef,revision:0}},{messages:[{role:'system',content:'not permitted'}]},{messages:[{role:'user',content:'🙂'.repeat(6145)}]},{messages:[{role:'user',content:'  '}]},{messages:[{role:'assistant',content:'not the first turn'}]},{purpose:'copy'},{purpose:'copy',messages:[{role:'user',content:'🙂'.repeat(1001)}]}])assert.equal(validModelInference({...validInference,...change}),false);
+  const long=Array.from({length:9},(_,i)=>({role:i%2?'assistant':'user',content:'猫'.repeat(2500)}));
   assert.equal(validModelInference({...validInference,messages:long}),false);
 });
 test('BYOK usage and dispatch expose only provider-reported counts, no inferred totals, secrets or prior output',()=>{

@@ -1,0 +1,20 @@
+{
+	admin off
+	persist_config off
+	skip_install_trust
+	auto_https disable_redirects
+	storage file_system {
+		root {$AETHER_V2_CADDY_STORAGE}
+	}
+}
+
+import Caddyfile.v2-routes
+
+https://127.0.0.2:{$AETHER_V2_LOCAL_HTTPS_PORT:56443} {
+	bind 127.0.0.2
+	tls internal
+	route {
+		import aetherhub_v2_local_web_guard
+		import aetherhub_v2_routes 127.0.0.1:{$AETHER_V2_LOCAL_CORE_PORT:56880} 127.0.0.1:{$AETHER_V2_LOCAL_WEB_PORT:56881}
+	}
+}

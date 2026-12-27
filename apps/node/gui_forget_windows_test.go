@@ -75,7 +75,7 @@ func TestGUILocalForgetHiddenScratch(t *testing.T) {
 	// Every credential and lock path is confined to a fresh synthetic profile.
 	// A zero-byte credential is invalid without invoking Windows DPAPI.
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	dir, err := privateDirNamed(guiProfileDirectory)
+	dir, err := privateDirNamed(endpointDirectory(guiProfileDirectory))
 	if err != nil {
 		t.Fatal(err)
 	}

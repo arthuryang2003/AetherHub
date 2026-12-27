@@ -30,7 +30,13 @@
     ".next/types/**/*.ts",
     ".next-verify/types/**/*.ts",
     ".next-dev/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    ".next-v2-verify/types/**/*.ts",
+    ".next-v2-verify/dev/types/**/*.ts",
+    ".next-v2-model-fixture/types/**/*.ts",
+    ".next-v2-model-fixture/dev/types/**/*.ts",
+    ".next-v2-parallel-native/types/**/*.ts",
+    ".next-v2-parallel-native/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

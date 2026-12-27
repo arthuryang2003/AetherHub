@@ -3,9 +3,11 @@ package main
 import (
 	"strconv"
 	"strings"
+
+	"aetherhub/node/internal/nodeendpoint"
 )
 
-const guiApprovalURL = "https://43.142.18.248:18443/?node=pair"
+const guiApprovalURL = nodeendpoint.VerificationURI
 const guiCUDAOnlineLine = "Running: LiveTalking CUDA worker online; awaiting authorized work."
 
 // Only this reviewed URL may reach the Windows shell; never accept a URL or

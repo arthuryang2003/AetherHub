@@ -23,12 +23,18 @@ func (f fixtureHTTP) RoundTrip(r *http.Request) (*http.Response, error) { return
 func mockResp(code int, s string) *http.Response {
 	return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(s))}
 }
+func fixtureAPI() *apiClient {
+	return &apiClient{http: &http.Client{Timeout: 8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
 func testCred() credential {
 	return credential{"node_" + strings.Repeat("a", 48), "nkey_" + strings.Repeat("b", 48), time.Now().UTC().Add(time.Hour).Truncate(time.Second)}
 }
 
 func TestScopedNoReplayTransport(t *testing.T) {
-	c := newAPI()
+	c := fixtureAPI()
 	calls := 0
 	key := testCred().Token
 	route := "/api/node/task/ntask_" + strings.Repeat("c", 48)
@@ -59,7 +65,7 @@ func TestScopedNoReplayTransport(t *testing.T) {
 }
 
 func TestPairFaultDoesNotDiscloseOrUseArbitraryVerificationURI(t *testing.T) {
-	c := newAPI()
+	c := fixtureAPI()
 	ctx := context.Background()
 	const secret = "fixture-do-not-log"
 	calls := 0
@@ -174,7 +180,7 @@ func TestTaskBoundedExtractionAndPNG(t *testing.T) {
 
 func TestTaskClaimNoReplayOnUnknownCompletion(t *testing.T) {
 	c := testCred()
-	api := newAPI()
+	api := fixtureAPI()
 	calls := 0
 	tid := "ntask_" + strings.Repeat("d", 48)
 	lease := "nlease_" + strings.Repeat("e", 48)
@@ -214,7 +220,7 @@ func TestTaskClaimNoReplayOnUnknownCompletion(t *testing.T) {
 			return nil, nil
 		}
 	})
-	if e := runTask(context.Background(), api, c); !errors.Is(e, errUnconfirmed) || calls != 3 {
+	if e := runTask(context.Background(), api, c, io.Discard); !errors.Is(e, errUnconfirmed) || calls != 3 {
 		t.Fatalf("ambiguous completion retried/reclassified %v %d", e, calls)
 	}
 }

@@ -1,7 +1,7 @@
 import {api,ApiError,body,esc} from './api-client';
-import {isModelInferenceId,readModelDispatch,readModelInference,readModelServiceListing,readModelUsage,validModelInference,validModelInferenceTest} from './model-service-policy';
-import type {ModelEntryInput,ModelEntryPatch,ModelReference,ModelScope,ModelServiceInput,ModelServicePatch,ModelInferenceRequest,ModelInferenceTest} from './model-service-policy';
-export type {ModelEntry,ModelReference,ModelScope,ModelService,ModelServiceListing,ModelProviderKind,ModelInferenceReference,ModelInferenceRequest,ModelInferenceResult,ModelInferenceTurn,ModelUsage,ModelUsageRecord,ModelDispatchView} from './model-service-policy';
+import {isModelInferenceId,isUnknownInferenceStatus,MODEL_INFERENCE_TIMEOUT_MS,readModelAuthorization,readModelDispatch,readModelInference,readModelServiceListing,readModelUsage,readPlatformCatalog,validModelAuthorization,validModelInference,validModelInferenceTest} from './model-service-policy';
+import type {ModelAuthorizationRequest,ModelEntryInput,ModelEntryPatch,ModelReference,ModelScope,ModelServiceInput,ModelServicePatch,ModelInferenceRequest,ModelInferenceTest,PlatformModelPricingInput} from './model-service-policy';
+export type {ModelAuthorizationReceipt,ModelAuthorizationRequest,ModelBilling,ModelBillingStatus,ModelEntry,ModelPricing,ModelQuota,ModelReference,ModelScope,ModelService,ModelServiceListing,ModelProviderKind,ModelInferenceAuthorization,ModelInferenceReference,ModelInferenceRequest,ModelInferenceResult,ModelInferenceTurn,ModelUsage,ModelUsageRecord,ModelDispatchView,PlatformCatalogItem,PlatformCatalogListing,PlatformModelPricingInput} from './model-service-policy';
 
 const base=(scope:ModelScope)=>scope==='personal'?'/model-services':'/platform/model-services';
 const item=(scope:ModelScope,id:string)=>`${base(scope)}/${esc(id)}`;
@@ -17,23 +17,31 @@ export function createModelInferenceId(){
 }
 export const isUnknownInference=(error:unknown)=>{
   if(!(error instanceof ApiError))return true;
-  const {status,code}=error;
-  // api() reports malformed successful HTTP bodies with their original 2xx status.
-  return status===0||(status>=200&&status<300)||status===408||status===499||code==='model_dispatch_used'||code==='model_inference_outcome_unknown'||(status>=500&&!(status===503&&code==='model_inference_unavailable'));
+  return isUnknownInferenceStatus(error.status,error.code);
 };
+export {MODEL_INFERENCE_TIMEOUT_MS};
 const invalid=()=>new ApiError('模型请求参数不符合要求。',400,'invalid_model_inference_request');
 async function inferenceResponse(path:string,input:ModelInferenceRequest|ModelInferenceTest,signal?:AbortSignal){
-  const response=readModelInference(await api<unknown>(path,json(input,'POST',signal,30000)));
+  const response=readModelInference(await api<unknown>(path,json(input,'POST',signal,MODEL_INFERENCE_TIMEOUT_MS)));
   if(!response)throw new ApiError('未收到可确认的模型响应。',502,'model_inference_outcome_unknown');
   return response;
 }
 export const modelServiceApi={
   list:async(scope:ModelScope,signal?:AbortSignal)=>readModelServiceListing(await api<unknown>(base(scope),request(signal)),scope),
+  platformCatalog:async(signal?:AbortSignal)=>{
+    try{
+      return readPlatformCatalog(await api<unknown>('/platform/model-catalog',request(signal)));
+    }catch(error){
+      if(error instanceof ApiError&&[404,405,501].includes(error.status))return {available:false,items:[]};
+      throw error;
+    }
+  },
   create:(scope:ModelScope,value:ModelServiceInput,signal?:AbortSignal)=>api<unknown>(base(scope),json(value,'POST',signal)),
   patch:(scope:ModelScope,id:string,value:ModelServicePatch,signal?:AbortSignal)=>api<unknown>(item(scope,id),json(value,'PATCH',signal)),
   remove:(scope:ModelScope,id:string,revision:number,signal?:AbortSignal)=>api<void>(item(scope,id),remove(revision,signal)),
   createModel:(scope:ModelScope,id:string,value:ModelEntryInput&{revision:number},signal?:AbortSignal)=>api<unknown>(models(scope,id),json(value,'POST',signal)),
   patchModel:(scope:ModelScope,id:string,modelId:string,value:ModelEntryPatch,signal?:AbortSignal)=>api<unknown>(model(scope,id,modelId),json(value,'PATCH',signal)),
+  setPlatformPricing:(id:string,modelId:string,value:PlatformModelPricingInput,signal?:AbortSignal)=>api<unknown>(`${model('platform',id,modelId)}/pricing`,json(value,'PUT',signal)),
   removeModel:(scope:ModelScope,id:string,modelId:string,revision:number,signal?:AbortSignal)=>api<void>(model(scope,id,modelId),remove(revision,signal)),
   setDefault:(scope:ModelScope,value:ModelReference,signal?:AbortSignal)=>api<unknown>(`${base(scope)}/default`,json(value,'PUT',signal)),
   clearDefault:(scope:ModelScope,signal?:AbortSignal)=>api<void>(`${base(scope)}/default`,remove(undefined,signal)),
@@ -48,10 +56,25 @@ export const modelServiceApi={
     if(!validModelInferenceTest(input))throw invalid();
     return inferenceResponse(`${item('personal',id)}/test`,{model_id:input.model_id,revision:input.revision,consent:true,idempotency_key:input.idempotency_key,text:input.text},signal);
   },
+  createAuthorization:async(input:ModelAuthorizationRequest,signal?:AbortSignal)=>{
+    if(!validModelAuthorization(input))throw invalid();
+    const receipt=readModelAuthorization(await api<unknown>('/model-inference/authorizations',json(input,'POST',signal,15000)));
+    if(!receipt)throw new ApiError('未收到有效的模型授权回执。',502,'model_authorization_required');
+    return receipt;
+  },
   infer:async(input:ModelInferenceRequest,signal?:AbortSignal)=>{
     if(!validModelInference(input))throw invalid();
     const ref=input.model_service;
-    return inferenceResponse('/model-inference',{purpose:input.purpose,model_service:{scope:'personal',service_id:ref.service_id,model_id:ref.model_id,revision:ref.revision},messages:input.messages.map(turn=>({role:turn.role,content:turn.content})),consent:true,idempotency_key:input.idempotency_key},signal);
+    const payload:ModelInferenceRequest={
+      purpose:input.purpose,
+      ...(input.conversation_id?{conversation_id:input.conversation_id}:{}),
+      model_service:{scope:ref.scope,service_id:ref.service_id,model_id:ref.model_id,revision:ref.revision},
+      messages:input.messages.map(turn=>({role:turn.role,content:turn.content})),
+      consent:true,
+      ...(input.authorization?{authorization:input.authorization}:{}),
+      idempotency_key:input.idempotency_key,
+    };
+    return inferenceResponse('/model-inference',payload,signal);
   },
   inferenceStatus:async(id:string,signal?:AbortSignal)=>{
     if(!isModelInferenceId(id))throw invalid();

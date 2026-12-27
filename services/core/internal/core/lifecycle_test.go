@@ -48,11 +48,11 @@ func TestOfflineWorkflowResultIsolationAndFailure(t *testing.T) {
 	step(t, f)
 	path := "/api/runs/" + id
 	v := unpack[runView](t, req(f.h, "GET", path, a, "", nil))
-	if v.Status != succeeded || v.Result == nil || v.Result.Source != "offline" || !strings.Contains(v.Result.Text, "region") || v.SpentPoints != 3 {
+	if v.Status != succeeded || v.Result == nil || v.Result.Source != "offline" || !strings.Contains(v.Result.Text, "region") || v.BudgetPoints != 0 || v.SpentPoints != 0 {
 		t.Fatalf("bad persisted result %+v", v)
 	}
 	expect(t, req(f.h, "GET", path, b, "", nil), 404)
-	balance(t, f.h, a, 9997, 9997)
+	balance(t, f.h, a, 10000, 10000)
 	bad = true
 	w = post("try-2")
 	expect(t, w, 201)
@@ -61,7 +61,7 @@ func TestOfflineWorkflowResultIsolationAndFailure(t *testing.T) {
 	if v.Status != failed || v.Spent != 0 || v.Result != nil {
 		t.Fatalf("unexpected failure accounting %+v", v)
 	}
-	balance(t, f.h, a, 9997, 9997)
+	balance(t, f.h, a, 10000, 10000)
 }
 
 func TestRecoverySettlementCapsAndRepeats(t *testing.T) {

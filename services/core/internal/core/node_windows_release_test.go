@@ -46,10 +46,28 @@ func syntheticWindowsPE() []byte {
 
 func fixtureWindowsRelease(t *testing.T) (string, string, string, []byte) {
 	t.Helper()
+	return fixtureWindowsPackage(t, "base", syntheticWindowsPE())
+}
+
+func syntheticWindowsPEWithCertificateTable() []byte {
+	raw := syntheticWindowsPE()
+	// A structural placeholder in the test image, with no real signature.
+	const securityDirectory = 152 + 112 + 4*8
+	certificate := []byte{
+		28, 0, 0, 0, 0, 2, 2, 0,
+		0x30, 18, 0x06, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02,
+		0xa0, 5, 0x30, 3, 0x02, 1, 1, 0, 0, 0, 0,
+	}
+	binary.LittleEndian.PutUint32(raw[securityDirectory:], uint32(len(raw)))
+	binary.LittleEndian.PutUint32(raw[securityDirectory+4:], uint32(len(certificate)))
+	return append(raw, certificate...)
+}
+
+func fixtureWindowsPackage(t *testing.T, profile string, p []byte) (string, string, string, []byte) {
+	t.Helper()
 	root := t.TempDir()
 	terms := "仅供合成测试。\nSynthetic terms fixture; not an actual release.\n"
-	p := syntheticWindowsPE()
-	m := windowsReleaseManifest{Schema: 2, Version: "0.3.0", Profile: "base", TermsVersion: "demo.1", TermsSHA256: releaseSHA([]byte(terms)), SHA256: releaseSHA(p), Size: int64(len(p))}
+	m := windowsReleaseManifest{Schema: 2, Version: "0.3.0", Profile: profile, TermsVersion: "demo.1", TermsSHA256: releaseSHA([]byte(terms)), SHA256: releaseSHA(p), Size: int64(len(p))}
 	raw := gpuTestJSON(t, m)
 	for name, contents := range map[string][]byte{"manifest.json": []byte(raw), "windows-terms.txt": []byte(terms), windowsDownloadFilename: p} {
 		if err := os.WriteFile(filepath.Join(root, name), contents, 0600); err != nil {

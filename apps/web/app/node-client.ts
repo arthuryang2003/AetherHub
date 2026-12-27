@@ -1,8 +1,8 @@
 import {api,body,esc} from './api-client';
 import type {NodeDownload,NodeTaskKind} from './node-policy';
 
-export type NodeCapabilities={pairing_available:boolean;tasks_available:boolean;gpu_platforms?:('windows'|'linux')[];task_kinds?:NodeTaskKind[];downloads?:NodeDownload[];summary_max_bytes?:number};
-export type PairedNode={id:string;name:string;platform:'windows'|'linux';arch:'amd64';version:string;status:'ONLINE'|'OFFLINE'|'PAUSED'|'REVOKED'|'EXPIRED'|Lowercase<'ONLINE'|'OFFLINE'|'PAUSED'|'REVOKED'|'EXPIRED'>;last_seen_at?:string;expires_at:string;busy?:boolean;capabilities?:(NodeTaskKind|'livetalking-cuda-v1')[]};
+export type NodeCapabilities={pairing_available:boolean;tasks_available:boolean;gpu_platforms?:('windows'|'linux')[];task_kinds?:NodeTaskKind[];downloads?:NodeDownload[];summary_max_bytes?:number;internal_test_only?:true};
+export type PairedNode={id:string;name:string;platform:'windows'|'linux';arch:'amd64';version:string;status:'ONLINE'|'OFFLINE'|'PAUSED'|'REVOKED'|'EXPIRED'|Lowercase<'ONLINE'|'OFFLINE'|'PAUSED'|'REVOKED'|'EXPIRED'>;last_seen_at?:string;expires_at:string;busy?:boolean;capabilities?:(NodeTaskKind|'livetalking-cuda-v1'|'chat-history-v1')[]};
 export type NodePairPreview=Pick<PairedNode,'name'|'platform'|'arch'|'version'|'expires_at'>;
 export type NodeTask={id:string;node_id:string;kind:NodeTaskKind;status:'QUEUED'|'LEASED'|'SUCCEEDED'|'CANCELED'|'EXPIRED'|'RECONCILING'|'FAILED';created_at:string;expires_at:string;result?:{summary?:string;png?:string};error?:string};
 

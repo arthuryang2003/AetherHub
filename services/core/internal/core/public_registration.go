@@ -72,6 +72,9 @@ func loadPublicRegistration(a *accountSet, wallet *walletConfig, publicBearer bo
 }
 
 func (a *API) publicRegistrationOpen() bool {
+	if a.emailMode() {
+		return a.EmailAuth.signup
+	}
 	return a.PublicRegistration != nil && nodeTaskLowerHex(a.PublicRegistration.gatewayTag, 64) && a.PublicBearer && a.PrivateAccounts != nil && a.Wallet != nil
 }
 
@@ -135,15 +138,14 @@ func (g *publicSignupThrottle) release() {
 	g.mu.Unlock()
 }
 
-// The durable cap counts revoked names, never deletes existing users, and keeps
-// public capacity independent of historical or newly invited rows. The total
-// cap applies only to new rows. The daily limit applies across broker restarts.
+// Count all email signups, including invited and revoked accounts. Legacy
+// public signup continues to have an independent limit from legacy invites.
 func publicSignupCapacity(s *State, at time.Time) (lifetime, daily bool) {
 	day := at.UTC().Truncate(24 * time.Hour)
 	end := day.Add(24 * time.Hour)
 	count, today := 0, 0
 	for _, account := range s.Registered {
-		if !account.SelfRegistered {
+		if !account.SelfRegistered && !account.EmailInviteAccepted {
 			continue
 		}
 		count++

@@ -2,7 +2,7 @@
 
 import {ArrowLeft,ArrowRight,AudioWaveform,Box,CircleStop,RefreshCw,Shield} from 'lucide-react';
 import {useCallback,useEffect,useRef,useState,type RefObject} from 'react';
-import {ApiError,errorText,publicBearerMode,when} from './api-client';
+import {ApiError,errorText,publicWorkspace,when} from './api-client';
 import type {App} from './api-client';
 import {appSessionApi} from './app-session-client';
 import type {AppSessionView} from './app-session-client';
@@ -30,7 +30,8 @@ function newer(previous:AppSessionView,next:AppSessionView){
   return next;
 }
 
-export function OwnGpuWorkspace({app,initialScript,records,back,nodes,models}:{app:App;initialScript:string;records:RefObject<AppSessionView[]>;back:()=>void;nodes:()=>void;models?:()=>void}){
+export function OwnGpuWorkspace({app,initialScript,records,back,nodes,models,reportDevices}:{app:App;initialScript:string;records:RefObject<AppSessionView[]>;back:()=>void;nodes:()=>void;models?:()=>void;
+  reportDevices?:(items:PairedNode[]|null)=>void}){
   const [platforms,setPlatforms]=useState<GpuPlatform[]>([]);
   const [devices,setDevices]=useState<PairedNode[]>([]),[history,setHistory]=useState<AppSessionView[]>(()=>records.current),[session,setSession]=useState<AppSessionView|null>(null),[choice,setChoice]=useState('');
   const [confirmed,setConfirmed]=useState(false),[starting,setStarting]=useState(false),[stopping,setStopping]=useState(false),[localStop,setLocalStop]=useState(false),[createUnknown,setCreateUnknown]=useState(false);
@@ -46,8 +47,8 @@ export function OwnGpuWorkspace({app,initialScript,records,back,nodes,models}:{a
   const refresh=useCallback(async(signal?:AbortSignal)=>{
     const deviceIndex=++readNodes.current,sessionIndex=++readSessions.current;
     const getDevices=Promise.all([nodeApi.list(signal),nodeApi.capabilities(signal)]).then(([value,caps])=>{
-      if(alive.current&&!signal?.aborted&&deviceIndex===readNodes.current){setDevices(Array.isArray(value.items)?value.items:[]);setPlatforms(Array.isArray(caps.gpu_platforms)?caps.gpu_platforms.filter(platform=>platform==='windows'||platform==='linux'):(publicBearerMode?[]:['windows','linux']));setNodesError('');}
-    }).catch(error=>{if(alive.current&&!signal?.aborted&&deviceIndex===readNodes.current)setNodesError(`暂时不能核对节点：${errorText(error)}`);});
+      if(alive.current&&!signal?.aborted&&deviceIndex===readNodes.current){setDevices(Array.isArray(value.items)?value.items:[]);reportDevices?.(Array.isArray(value.items)?value.items:null);setPlatforms(Array.isArray(caps.gpu_platforms)?caps.gpu_platforms.filter(platform=>platform==='windows'||platform==='linux'):(publicWorkspace?[]:['windows','linux']));setNodesError('');}
+    }).catch(error=>{if(alive.current&&!signal?.aborted&&deviceIndex===readNodes.current){setNodesError(`暂时不能核对节点：${errorText(error)}`);reportDevices?.(null);}});
     const getSessions=appSessionApi.list(signal).then(result=>{
       if(!alive.current||signal?.aborted||sessionIndex!==readSessions.current)return;
       if(!Array.isArray(result?.sessions))throw new Error('平台返回了无效的会话列表。');
@@ -58,11 +59,21 @@ export function OwnGpuWorkspace({app,initialScript,records,back,nodes,models}:{a
     }).catch(error=>{if(alive.current&&!signal?.aborted&&sessionIndex===readSessions.current)setSessionError(error instanceof ApiError&&error.status===404?'此站尚未开放自有 GPU 的运行会话。':'暂时无法核对会话列表。');});
     await Promise.all([getDevices,getSessions]);
     if(alive.current&&!signal?.aborted&&deviceIndex===readNodes.current)setChecking(false);
-  },[accept,show,updateHistory]);
+  },[accept,show,updateHistory,reportDevices]);
   useEffect(()=>{
     alive.current=true;const request=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
-    const tick=async()=>{await refresh(request.signal);if(!request.signal.aborted)timer=setTimeout(()=>void tick(),10000);};void tick();
-    return()=>{alive.current=false;request.abort();readNodes.current++;readSessions.current++;if(timer)clearTimeout(timer);};
+    let pending=false;
+    const tick=async()=>{
+      if(pending)return;
+      pending=true;
+      if(document.visibilityState==='visible')await refresh(request.signal);
+      pending=false;
+      if(!request.signal.aborted)timer=setTimeout(()=>void tick(),10000);
+    };
+    const visible=()=>{if(document.visibilityState==='visible'){clearTimeout(timer);void tick();}};
+    void tick();
+    document.addEventListener('visibilitychange',visible);
+    return()=>{document.removeEventListener('visibilitychange',visible);alive.current=false;request.abort();readNodes.current++;readSessions.current++;clearTimeout(timer);};
   },[refresh]);
   const sid=session?.id;
   const needsPoll=!!session&&(!appSessionTerminal(session.status)||session.release==='pending');

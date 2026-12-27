@@ -6,12 +6,12 @@ import type {FormEvent} from 'react';
 import {ApiError,when} from './api-client';
 import {ModelServiceInference} from './model-service-inference';
 import {modelServiceApi} from './model-service-client';
-import {canProbeModelService,modelPresetBases,readModelConnection,reviewedModelEndpoint,usableCustomBase} from './model-service-policy';
-import type {ModelEntry,ModelEntryInput,ModelProviderKind,ModelScope,ModelService,ModelServiceInput,ModelServiceListing,ModelServicePatch,ModelUsageRecord} from './model-service-policy';
+import {canProbeModelService,formatMinorRate,modelPresetBases,readModelConnection,reviewedModelEndpoint,usableCustomBase} from './model-service-policy';
+import type {ModelEntry,ModelEntryInput,ModelProviderKind,ModelScope,ModelService,ModelServiceInput,ModelServiceListing,ModelServicePatch,ModelUsageRecord,PlatformModelPricingInput} from './model-service-policy';
 import './model-service.css';
 
-const providerText:Record<ModelProviderKind,string>={openai:'OpenAI',deepseek:'DeepSeek',hops:'Hops',k1kn:'K1KN','openai-compatible':'自定义 OpenAI 兼容服务'};
-const creationKinds:ModelProviderKind[]=['openai','deepseek','hops','k1kn','openai-compatible'];
+const providerText:Record<ModelProviderKind,string>={openai:'OpenAI 官方',gemini:'Google Gemini 原生',hops:'HopsAPI',deepseek:'DeepSeek',k1kn:'K1KN','openai-compatible':'自定义 OpenAI 兼容服务'};
+const creationKinds:ModelProviderKind[]=['openai','gemini','hops','deepseek','k1kn','openai-compatible'];
 const errorLabel=(error:unknown)=>{
   if(!(error instanceof ApiError))return '未收到可信回执。请先刷新清单，不要重复提交。';
   if(error.code==='model_revision_conflict')return '配置已在别处更新。请核对最新版本，再决定是否保存。';
@@ -61,6 +61,38 @@ function ModelEditor({model,suggestedModel,locked,save,cancel}:{model?:ModelEntr
   </form>;
 }
 
+function PricingEditor({model,revision,locked,save,cancel}:{model:ModelEntry;revision:number;locked:boolean;save:(value:PlatformModelPricingInput)=>Promise<void>;cancel:()=>void}){
+  const [inputRate,setInputRate]=useState(String(model.pricing?.input_minor_per_1k??100));
+  const [outputRate,setOutputRate]=useState(String(model.pricing?.output_minor_per_1k??300));
+  const [reqLimit,setReqLimit]=useState(String(model.quota?.daily_request_limit??20));
+  const [budgetMinor,setBudgetMinor]=useState(String(model.quota?.daily_budget_minor??2000));
+  const [invalid,setInvalid]=useState('');
+  const parseIntVal=(v:string)=>/^\d+$/.test(v.trim())?Number(v.trim()):NaN;
+  const submit=(event:FormEvent)=>{
+    event.preventDefault();if(locked)return;
+    const input_minor_per_1k=parseIntVal(inputRate);
+    const output_minor_per_1k=parseIntVal(outputRate);
+    const daily_request_limit=parseIntVal(reqLimit);
+    const daily_budget_minor=parseIntVal(budgetMinor);
+    if(!Number.isSafeInteger(input_minor_per_1k)||!Number.isSafeInteger(output_minor_per_1k)||!Number.isSafeInteger(daily_request_limit)||!Number.isSafeInteger(daily_budget_minor)){
+      setInvalid('单价（point_minor / 1K）与日限额须为非负整数（100 minor = 1.00 积分）。');return;
+    }
+    setInvalid('');
+    void save({revision,input_minor_per_1k,output_minor_per_1k,daily_request_limit,daily_budget_minor});
+  };
+  return <form aria-label="配置平台模型定价与额度" className="model-inline-form" onSubmit={submit}>
+    <div className="model-form-fields">
+      <label>输入单价（minor / 1K Token）<input type="number" min={0} step={1} required value={inputRate} disabled={locked} onChange={e=>setInputRate(e.target.value)}/></label>
+      <label>输出单价（minor / 1K Token）<input type="number" min={0} step={1} required value={outputRate} disabled={locked} onChange={e=>setOutputRate(e.target.value)}/></label>
+      <label>每账号每日请求上限<input type="number" min={0} step={1} required value={reqLimit} disabled={locked} onChange={e=>setReqLimit(e.target.value)}/></label>
+      <label>每账号每日预算上限（minor）<input type="number" min={0} step={1} required value={budgetMinor} disabled={locked} onChange={e=>setBudgetMinor(e.target.value)}/></label>
+    </div>
+    <small className="muted">100 minor = 1.00 积分。每次修改会产生不可变的新价格版本并递增服务修订。</small>
+    {invalid&&<p className="error-text" role="alert">{invalid}</p>}
+    <div className="model-actions"><button type="submit" className="button primary small-button" disabled={locked}>保存定价与额度</button><button type="button" className="button outline small-button" disabled={locked} onClick={cancel}>取消</button></div>
+  </form>;
+}
+
 type Confirm={title:string;description:string;label:string;run:(signal:AbortSignal)=>Promise<unknown>;success:string;danger?:boolean};
 type Notice={kind:'error'|'ok';text:string};
 export function ModelServiceWorkspace(){
@@ -69,7 +101,7 @@ export function ModelServiceWorkspace(){
   const [candidateModel,setCandidateModel]=useState('');
   const [connection,setConnection]=useState<{id:string;revision:number;latency_ms:number;models:string[]}|null>(null);
   const [testModel,setTestModel]=useState<string|null>(null),[inferenceBusy,setInferenceBusy]=useState(false);
-  const [busy,setBusy]=useState(false),[editor,setEditor]=useState<'new'|'edit'|null>(null),[modelEditor,setModelEditor]=useState<string|null>(null);
+  const [busy,setBusy]=useState(false),[editor,setEditor]=useState<'new'|'edit'|null>(null),[modelEditor,setModelEditor]=useState<string|null>(null),[pricingEditor,setPricingEditor]=useState<string|null>(null);
   const [notice,setNotice]=useState<Notice|null>(null),[confirmation,setConfirmation]=useState<Confirm|null>(null),[usage,setUsage]=useState<{id:string;revision:number;entries:ModelUsageRecord[]}|null>(null);
   const alive=useRef(false),serial=useRef(0),locked=useRef<AbortController|null>(null);
   const refresh=useCallback(async(section:ModelScope,signal?:AbortSignal)=>{
@@ -92,7 +124,7 @@ export function ModelServiceWorkspace(){
   const writable=!!listing?.available&&!reading&&!busy&&!inferenceBusy&&!readError;
   const canInfer=scope==='personal'&&!!listing?.available&&listing.inference_available===true;
   const testing=service?.models.find(item=>item.id===testModel);
-  const clearEditor=()=>{setEditor(null);setModelEditor(null);setUsage(null);setConnection(null);setCandidateModel('');setTestModel(null);};
+  const clearEditor=()=>{setEditor(null);setModelEditor(null);setPricingEditor(null);setUsage(null);setConnection(null);setCandidateModel('');setTestModel(null);};
   const view=(next:ModelScope)=>{if(busy||inferenceBusy||scope===next)return;clearEditor();setNotice(null);setConfirmation(null);setChosen(null);setReading(true);setReadError('');setScope(next);};
   const mutate=async(run:(signal:AbortSignal)=>Promise<unknown>,success:string,after?:()=>void,readBack=true)=>{
     if(!writable||locked.current)return;
@@ -148,8 +180,8 @@ export function ModelServiceWorkspace(){
             <div className="model-subheading"><h3>模型配置</h3><button type="button" className="button outline small-button" disabled={!writable} onClick={()=>{setCandidateModel('');setModelEditor('new');}}><Plus size={15}/> 添加模型</button></div>
             {currentConnection&&<section className="model-discovery" aria-label="上游目录响应"><p className="muted">收到目录响应 · {currentConnection.latency_ms.toLocaleString('zh-CN')} 毫秒。目录不代表模型能生成。不自动保存。</p>{!!currentConnection.models.length&&<ul>{currentConnection.models.map(id=><li key={id}><code>{id}</code><button type="button" className="button outline small-button" disabled={!writable} onClick={()=>{setCandidateModel(id);setModelEditor('new');}}>填入模型 ID</button></li>)}</ul>}</section>}
             {modelEditor==='new'&&<ModelEditor key={`${service.id}:${service.revision}:new:${candidateModel}`} suggestedModel={candidateModel} locked={!writable} save={saveModel} cancel={()=>setModelEditor(null)}/>}
-            {service.models.length?service.models.map(item=><article className="model-row" key={item.id}><div className="model-row-head"><div><strong>{item.name}</strong><small className="muted break-all">{item.model}</small></div><span className="pill">{item.enabled?'已启用':'已禁用'}</span></div>
-              {modelEditor===item.id?<ModelEditor key={`${item.id}:${service.revision}`} model={item} locked={!writable} save={saveModel} cancel={()=>setModelEditor(null)}/>:<div className="model-actions"><button type="button" className="button outline small-button" disabled={!writable} onClick={()=>setModelEditor(item.id)}>编辑模型</button><button type="button" className="button outline small-button" disabled={!writable||!reviewedModelEndpoint(service)||!service.enabled||!item.enabled||listing.default?.model_id===item.id} onClick={()=>void mutate(signal=>modelServiceApi.setDefault(scope,{service_id:service.id,model_id:item.id},signal),'已保存默认模型偏好。当前任务不会自动改选。')}>{listing.default?.model_id===item.id?'已设默认':'设为默认'}</button><button type="button" className="button outline small-button" disabled={!writable||!canInfer||!reviewedModelEndpoint(service)||!item.enabled||!service.enabled||!service.credential_configured} onClick={()=>{setTestModel(item.id);setModelEditor(null);}}>推理试用</button><button type="button" className="button outline small-button" disabled={!writable} onClick={()=>removeModel(service,item)}><Trash2 size={14}/> 删除</button></div>}
+            {service.models.length?service.models.map(item=><article className="model-row" key={item.id}><div className="model-row-head"><div><strong>{item.name}</strong><small className="muted break-all">{item.model}</small>{scope==='platform'&&item.pricing&&<small className="muted">价格版本 v{item.pricing.price_version} · 输入 {formatMinorRate(item.pricing.input_minor_per_1k)} · 输出 {formatMinorRate(item.pricing.output_minor_per_1k)}{item.quota?.daily_request_limit!==undefined?` · 日限 ${item.quota.daily_request_limit} 次`:''}</small>}</div><span className="pill">{item.enabled?'已启用':'已禁用'}</span></div>
+              {modelEditor===item.id?<ModelEditor key={`${item.id}:${service.revision}`} model={item} locked={!writable} save={saveModel} cancel={()=>setModelEditor(null)}/>:pricingEditor===item.id&&scope==='platform'?<PricingEditor key={`price:${item.id}:${service.revision}`} model={item} revision={service.revision} locked={!writable} save={async input=>{await mutate(signal=>modelServiceApi.setPlatformPricing(service.id,item.id,input,signal),'平台模型定价与额度已更新（生成新价格版本）。',clearEditor);}} cancel={()=>setPricingEditor(null)}/>:<div className="model-actions"><button type="button" className="button outline small-button" disabled={!writable} onClick={()=>{setPricingEditor(null);setModelEditor(item.id);}}>编辑模型</button>{scope==='platform'&&<button type="button" className="button outline small-button" disabled={!writable} onClick={()=>{setModelEditor(null);setPricingEditor(item.id);}}>定价与额度</button>}{scope==='personal'&&<button type="button" className="button outline small-button" disabled={!writable||!reviewedModelEndpoint(service)||!service.enabled||!item.enabled||listing.default?.model_id===item.id} onClick={()=>void mutate(signal=>modelServiceApi.setDefault(scope,{service_id:service.id,model_id:item.id},signal),'已保存默认模型偏好。当前任务不会自动改选。')}>{listing.default?.model_id===item.id?'已设默认':'设为默认'}</button>}{scope==='personal'&&<button type="button" className="button outline small-button" disabled={!writable||!canInfer||!reviewedModelEndpoint(service)||!item.enabled||!service.enabled||!service.credential_configured} onClick={()=>{setTestModel(item.id);setModelEditor(null);}}>推理试用</button>}<button type="button" className="button outline small-button" disabled={!writable} onClick={()=>removeModel(service,item)}><Trash2 size={14}/> 删除</button></div>}
             </article>):<p className="muted">尚未添加模型。填写供应商实际提供的模型 ID；保存不会进行推理。</p>}
             {testing&&<ModelServiceInference key={`${service.id}:${service.revision}:${testing.id}`} service={service} model={testing} allowed={canInfer&&!!reviewedModelEndpoint(service)&&!busy&&!reading&&!readError&&service.enabled&&service.credential_configured&&testing.enabled} onClose={()=>setTestModel(null)} onPendingChange={setInferenceBusy}/>}
             <div className="model-detail-footer model-actions"><button type="button" className="button outline small-button" disabled={!writable||!canProbeModelService(listing,service)} onClick={()=>probe(service)}><Link2 size={14}/> 检查连接</button><button type="button" className="button outline small-button" disabled={!writable||!canProbeModelService(listing,service)} onClick={()=>probe(service,true)}><RefreshCw size={14}/> 读取上游目录</button><button type="button" className="button outline small-button" disabled={!writable} onClick={()=>showUsage(service)}><Activity size={14}/> 查看使用记录</button><button type="button" className="button danger small-button" disabled={!writable} onClick={()=>removeService(service)}><Trash2 size={14}/> 删除服务</button></div>

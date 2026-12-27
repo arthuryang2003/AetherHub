@@ -1,5 +1,41 @@
 # AetherHub｜主站前端
 
+## 2.0 P4 助手和主电脑
+
+在 `apps/web` 用 Node.js 22 和已安装的 Chrome 或 Edge 验证。
+
+```powershell
+npm.cmd test
+npm.cmd run typecheck -- --incremental false
+$env:AETHER_P4_RUN = Get-Date -Format yyyyMMdd-HHmmss
+node test/browser/p4-build.cjs
+node test/browser/p4-smoke.cjs
+```
+
+独立构建在 `.next-p4-web-$env:AETHER_P4_RUN/` 复制源码并使用已有本地依赖。截图、报告和浏览器临时目录写入同名前缀加 `-evidence-` 与随机后缀的新目录。脚本只启动 `127.0.0.1:57241` 的合成 Core 和 `127.0.0.1:57242` 的 Web，合成模型和主电脑在夹具内存中运行。Windows 图片来自原生配对界面样稿。实际 Core、主电脑中转、Win32 启停和真实供应商独立验收。
+
+为避免另一浏览器改绑时把旧对话转发给新电脑，Web 只在 Core 声明支持原子主电脑前置条件时开启历史。浏览器夹具以 `X-Chat-Primary-Device: required` 声明并对历史请求按同名请求头的设备 ID 做原子比较。最近对话在侧栏按所选助手读取前五条，从内存传递选中会话和原设备条件，地址栏只显示助手路径。切换设备后，原设备待保存草稿和操作编号留在当前工作区内存，回到原设备才可恢复。浏览器夹具对应本机模型联测文档的 `gpt-fixture`、`gemini-fixture`、`claude-fixture` 和 `general-fixture`。
+
+## 2.0 邮箱内测与下载中心验证
+
+在 `apps/web` 内用 Node.js 22 和本机 Chrome 或 Edge 运行。浏览器脚本只使用环回端口和合成账号、任务、积分与目录。
+
+```powershell
+$env:NEXT_PUBLIC_AUTH_MODE = 'email-cookie'
+$env:NEXT_PUBLIC_DISABLE_STUDIO = '1'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+$env:AETHER_WEB_DIST_DIR = '.next-p3-review'
+$env:CORE_URL = 'http://127.0.0.1:56931'
+npm.cmd test
+npm.cmd run build
+npm.cmd run typecheck
+node test/browser/v2-smoke.cjs
+```
+
+脚本在 `127.0.0.1:56931` 启动 Core 接口夹具，在 `127.0.0.1:56932` 启动独立 Web 构建。四视口、条款、下载、离线任务和历史截图写入 `.next-p3-review-evidence/`。P1/P2 和 P3 首轮证据仍位于 `.next-p12-evidence/` 和 `.next-p3-evidence/`。浏览器检查使用环回 HTTP 安全上下文，拦截通过校验的文件保存动作以核对文件名和字节数。
+
+完成同一份构建后，可运行 `node test/browser/v2-real.cjs` 用真实 Core、Caddy、PostgreSQL、Mailpit 和 Agents 验证。该脚本复用运维启动器与本机已有的离线依赖，在 `apps/web/.next-p3-real-*/` 下新建数据和私有 CA，使用独立环回端口，SMTP 只接收 `@example.test`，测试结束关闭进程。用例覆盖邀请码与会话、当前账号的下载资格、120 字边界、CSV 分析、保留行号的原文检索、三次各扣 3 点及历史只读回看。安装包内容、签名配置、Windows 本机安装及 GPU 保留独立实机验收。
+
 ## 本地原型的验证范围
 
 Next.js、React 和 TypeScript 实现独立商店、详情、免登录样例预览、私有实例、任务、账单、账号及权限控制。应用、会话、费用和任务状态均读取 Core；未上架候选与可运行目录分开显示。仓库分析只生成草案。

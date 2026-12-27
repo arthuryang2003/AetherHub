@@ -28,11 +28,13 @@ type nodeDownloadView struct {
 	Profile            string `json:"profile,omitempty"`
 	Unsigned           bool   `json:"unsigned,omitempty"`
 	DistributionPolicy string `json:"distribution_policy,omitempty"`
+	Channel            string `json:"channel,omitempty"`
 }
 type nodeArtifact struct {
-	View    nodeDownloadView
-	content []byte
-	terms   []byte
+	View                     nodeDownloadView
+	content                  []byte
+	terms                    []byte
+	embeddedCertificateTable bool
 }
 
 func readNodeArtifact(root, name string, max int64) ([]byte, error) {
@@ -106,14 +108,43 @@ func (v nodeDownloadView) cuda() bool {
 }
 
 func (a *API) nodeDownloadViews() []nodeDownloadView {
+	if a.emailMode() {
+		return []nodeDownloadView{}
+	}
 	return a.nodeDownloadViewsFor(false)
 }
 
 func (a *API) nodeDownloadViewsFor(nodeAllowed bool) []nodeDownloadView {
 	v := []nodeDownloadView{}
-	_, durable := a.Engine.Store.(*PGStore)
-	if x, ok := a.NodeDownloads["windows"]; a.PublicBearer && durable && ok && len(x.terms) != 0 && x.View.TermsVersion != "" && (!x.View.cuda() || !a.NodeGPUSuspended) && (x.View.Profile != windowsTestProfile || nodeAllowed) {
+	if x, _, ok := a.activeWindowsDownload(); ok && (nodeAllowed || (!a.emailMode() && x.View.Profile != windowsTestProfile)) {
 		v = append(v, x.View)
 	}
 	return v
+}
+
+func (v nodeArtifact) approvedForInternalWindows() bool {
+	switch v.View.Profile {
+	case "base", "cuda":
+		return !v.View.Unsigned && v.embeddedCertificateTable
+	case windowsTestProfile:
+		return v.View.Unsigned && v.View.DistributionPolicy == windowsTestPolicy
+	default:
+		return false
+	}
+}
+
+func (a *API) activeWindowsDownload() (nodeArtifact, *PGStore, bool) {
+	v, ok := a.NodeDownloads["windows"]
+	pg, durable := a.Engine.Store.(*PGStore)
+	if !a.publicAccounts() || !ok || !durable || v.View.TermsVersion == "" || len(v.terms) == 0 ||
+		(v.View.cuda() && a.NodeGPUSuspended) {
+		return nodeArtifact{}, nil, false
+	}
+	if a.emailMode() {
+		if !v.approvedForInternalWindows() {
+			return nodeArtifact{}, nil, false
+		}
+		v.View.Channel = "internal-test"
+	}
+	return v, pg, true
 }

@@ -26,12 +26,18 @@ const (
 )
 
 func (a *API) appSessions() *appSessionBroker {
-	a.appBrokerOnce.Do(func() { a.appBroker = newAppSessionBroker(); a.appBroker.now = a.Engine.now })
+	a.appBrokerOnce.Do(func() {
+		a.appBroker = newAppSessionBroker()
+		a.appBroker.now = a.Engine.now
+		if _, ok := a.Engine.Store.(*PGStore); a.emailMode() && ok {
+			a.appBroker.history = make(map[string]deviceSessionSummary)
+		}
+	})
 	return a.appBroker
 }
 
 func (a *API) ownedGPUAvailable() bool {
-	return a.NodesEnabled && !a.NodeGPUSuspended && a.PublicBearer && a.PrivateAccounts != nil && a.NodeOperator != ""
+	return a.NodesEnabled && !a.NodeGPUSuspended && a.publicAccounts() && a.PrivateAccounts != nil && a.NodeOperator != ""
 }
 
 func (a *API) mountAppSessions(browser, machine *gin.RouterGroup) {
@@ -108,6 +114,10 @@ func gpuRequest(c *gin.Context, max int64, fields ...string) (map[string]json.Ra
 }
 
 func decodeUniqueJSONObject(b []byte, fields []string) (map[string]json.RawMessage, bool) {
+	return decodeUniqueJSONObjectNullable(b, fields, "")
+}
+
+func decodeUniqueJSONObjectNullable(b []byte, fields []string, nullable string) (map[string]json.RawMessage, bool) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	open, err := d.Token()
 	if err != nil || open != json.Delim('{') {
@@ -128,7 +138,7 @@ func decodeUniqueJSONObject(b []byte, fields []string) (map[string]json.RawMessa
 			return nil, false
 		}
 		var raw json.RawMessage
-		if d.Decode(&raw) != nil || bytes.Equal(raw, []byte("null")) {
+		if d.Decode(&raw) != nil || (key != nullable && bytes.Equal(raw, []byte("null"))) {
 			return nil, false
 		}
 		out[key] = raw
@@ -171,9 +181,12 @@ func (a *API) gpuActor(c *gin.Context, s *State) (appSessionPrincipal, error) {
 	return appSessionPrincipal{TenantID: tenantOf(c), AccountID: c.GetString(usernameKey), CredentialID: tag, ExpiresAt: s.Sessions[tag].Expires}, nil
 }
 
-func (a *API) revokeAppBearer(s Session, tag string) {
+func (a *API) revokeAppSession(s Session, tag string) {
 	if s.Username != "" && s.Tenant != "" {
 		a.appSessions().RevokePrincipal(appSessionPrincipal{TenantID: s.Tenant, AccountID: s.Username, CredentialID: tag, ExpiresAt: s.Expires}, "browser_signed_out")
+		if a.emailMode() {
+			a.chatRelay.invalidate(func(j *chatRelayJob) bool { return j.sessionTag == tag }, chatSignedOut())
+		}
 	}
 }
 
@@ -240,6 +253,9 @@ func (a *API) appSessionCreate(c *gin.Context) {
 		return gpuError(err)
 	})
 	a.nodeExecGate.Unlock()
+	if pg, ok := a.Engine.Store.(*PGStore); err == nil && a.emailMode() && ok {
+		err = a.appSessions().admitHistory(c.Request.Context(), pg, out.ID)
+	}
 	jsonOutput(c, code, out, err)
 }
 

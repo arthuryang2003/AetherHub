@@ -178,7 +178,7 @@ func TestPostgresPersonalModelOwnedLiveTalkingPipeline(t *testing.T) {
 	noProviderDetails(w)
 	expect(t, w, 200)
 	generated := unpack[modelInferenceOutput](t, w)
-	if generated.Text != narration || generated.Usage == nil || generated.Usage.TotalTokens != 20 || generated.WalletPointsCharged != 0 {
+	if generated.Text != narration || generated.Usage == nil || generated.Usage.TotalTokens != 20 || generated.WalletPointsCharged == nil || *generated.WalletPointsCharged != 0 {
 		t.Fatal("unexpected model draft or usage")
 	}
 	expect(t, req(f.h, "POST", inference, nil, body, a), 409)

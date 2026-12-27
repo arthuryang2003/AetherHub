@@ -126,15 +126,34 @@ func loadRelayRuntime(get func(string) string, prefix string) (RelayTrust, Relay
 	return RelayTrust{Local: local, PeerRoots: roots, PeerLeafSHA256: peerPin}, lookup, nil
 }
 
-func hopsRelayPolicy(policy *EgressPolicy) bool {
-	return policy != nil && len(policy.origins) == 1 && policy.AllowsEndpoint("hops", "https://hopsapi.com/v1")
+const officialTextRelayProfile = "official-text-v1"
+
+func configuredRelayPolicy(policy *EgressPolicy, profile string) bool {
+	if !validRelayPolicy(policy) {
+		return false
+	}
+	switch profile {
+	case "":
+		return len(policy.origins) == 1 && policy.AllowsEndpoint("hops", fixedPresetBase("hops"))
+	case officialTextRelayProfile:
+		for preset := range policy.origins {
+			switch preset {
+			case "openai", "gemini", "hops":
+			default:
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 // LoadCoreModelRelay uses the sole supported outbound transport. It never falls
 // back to direct vendor connections and does not read user configuration.
 func LoadCoreModelRelay(policy *EgressPolicy) (*ModelEgressGatewayClient, error) {
 	const prefix = "CORE_MODEL_RELAY_"
-	if !hopsRelayPolicy(policy) {
+	if !configuredRelayPolicy(policy, os.Getenv(prefix+"PRESET_PROFILE")) {
 		return nil, errModelEgressGateway
 	}
 	address, err := privateRelayAddress(os.Getenv(prefix + "ADDR"))
@@ -157,7 +176,7 @@ func LoadModelEgressRelay() (*ModelEgressGateway, string, error) {
 		return nil, "", err
 	}
 	policy, err := ParseEgressPolicy(os.Getenv(prefix+"EGRESS_POLICY"), os.Getenv(prefix+"APPROVED_PRESETS"), os.Getenv(prefix+"DENIED_CIDRS"))
-	if err != nil || !hopsRelayPolicy(policy) {
+	if err != nil || !configuredRelayPolicy(policy, os.Getenv(prefix+"PRESET_PROFILE")) {
 		return nil, "", errModelEgressGateway
 	}
 	trust, lookup, err := loadRelayRuntime(os.Getenv, prefix)

@@ -11,7 +11,7 @@ import (
 
 func TestBaseForgetAndExplicitLocalRebindScratch(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	dir, err := privateDirNamed(guiProfileDirectory)
+	dir, err := privateDirNamed(endpointDirectory(guiProfileDirectory))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestBaseForgetAndExplicitLocalRebindScratch(t *testing.T) {
 
 func TestBaseForgetInvalidCredentialButNotOtherObjects(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
-	dir, err := privateDirNamed(guiProfileDirectory)
+	dir, err := privateDirNamed(endpointDirectory(guiProfileDirectory))
 	if err != nil {
 		t.Fatal(err)
 	}

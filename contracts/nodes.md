@@ -8,6 +8,8 @@ Windows / Linux amd64 节点主动向 [既有 HTTPS 入口](https://43.142.18.24
 
 Windows 的唯一字节入口是登录后 `GET /api/node/downloads/windows`：先获取 `/terms`，再同源 POST `/consent` 绑定该账号、包、条款与清单（测试版另须 `unsigned_risk_accepted:true`），最后获取并校验完整 EXE。保持有权状态时可重新下载，同意不会变成一次性票据，不允许静态旁路或 Range。测试名固定为 `aether-node-windows-amd64-cuda-unsigned-test.exe`，不签名、不更改系统防护；SHA-256 仅证明收到的字节一致，不证明发布者信任、许可或批准。
 
+2.0 `email-cookie` 仅提供内测。匿名目录只返回 `{"downloads":[],"internal_test_only":true}`。只有邀请注册生成的有效账号、保留资格的既有 2.0 注册账号和已获准的节点操作员可以从会话能力接口看到包信息，或者读取条款、记录同意和取包。此模式下获批的基础版、CUDA 版和独立 CUDA 未签名测试版均带 `channel:"internal-test"`。基础版和签名 CUDA 版保留独立批准与签名审核，Core 额外检查嵌入证书表。旧会话模式沿用前述发布和授权流程。
+
 ## 配对、状态与撤销
 
 机器请求 POST 必须精确 `Origin`，无 Cookie、无浏览器会话、无查询凭据。`ndev_`/`nkey_`/`nlease_` 后为 48 小写十六进制字符，服务端持久化各自带域的摘要。不把浏览器 Bearer 交给 CLI。
@@ -57,6 +59,10 @@ Windows 的唯一字节入口是登录后 `GET /api/node/downloads/windows`：�
 NDJSON 输出媒体对象与 `{type:"state",generation,status}`；空闲每约 5s 重发最近状态，无词句完成事件。发言及打断增加代次：浏览器清理声音/画面队列并丢弃旧代次；Core 清理旧队列，队列最多 8 条，队列过载会终止而非无限缓存；媒体每租约 30 条/秒、突发 12 条，超出返回 429 `APP_MEDIA_RATE_LIMIT`。最多 16 个设备保留槽，每账号最多 32 个未过期记录，容量不足返回 429 或 503（不回退）。30s 内启动完成，附着期限 15s，租约 10s 可续，不是 30s 总长；最多 10 分钟。精确终止许可返回 410 `APP_SESSION_ENDED`；机器不能通过 ID 查询别人的记录。
 
 **运行约束：** 一个 Core API 进程，停旧再启新；不能重叠滚更。连接断开、暂停、停止、登录过期/注销、凭据被撤销时，不再保有执行许可。每节点一份工作租约（包括次要 CPU 领取），内存会话、文本、媒体、幂等键不会跨重启恢复；持久设备占用围栏在领取和续租前提交，故重启后旧 ID 无法续租且设备仍短暂不可领取。无回执时等待保守租约与清理时间，仍标记 `unconfirmed`；原生客户端必须等进程树退出才接新任务。持久围栏只在真实回执或到期后解除，不是进程执行证明。独立 TLS 夹具、实际 NVIDIA、Windows/Linux 原生包与分发签名状态分别披露；交叉编译不等于原生运行。
+
+## 2.0 主电脑聊天存储
+
+Windows amd64 基础版和 CUDA 版均可在本机用户启用后通过心跳声明 `chat-history-v1`。此能力独立于 GPU 和固定 CPU 任务。仅网页明确选中的当前主电脑可使用 `POST /api/node/chat/poll` 领取及 `POST /api/node/chat/result` 回报聊天操作。机器 Bearer、精确 Origin、大小限制、暂停、过期、账号隔离及六种操作的 JSON 见[主电脑聊天存储](chat-history-v1.md)。
 
 ## 固定 CPU 任务（次要兼容路径）
 

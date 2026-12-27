@@ -56,7 +56,7 @@ func (a *API) isFileModelAccount(username string) bool {
 }
 
 func (a *API) checkPublicModelAccess(mode, username string, at time.Time) error {
-	if !a.PublicBearer {
+	if !a.publicAccounts() {
 		return nil
 	}
 	fence := a.Engine.providerAccess(mode)

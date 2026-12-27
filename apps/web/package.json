@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start -p 3000",
     "typecheck": "tsc --noEmit",
-    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test test/provider-and-origin.test.cjs"
+    "test": "node --disable-warning=ExperimentalWarning --experimental-strip-types --test test/provider-and-origin.test.cjs test/v2-chat-policy.test.cjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

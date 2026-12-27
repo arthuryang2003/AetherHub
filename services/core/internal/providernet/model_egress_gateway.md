@@ -1,15 +1,14 @@
 # Model Egress Gateway — offline candidate
 
-The gateway is a runtime candidate, **not a deployed service or permission to open egress**. Core requires it when the personal metadata or inference flag is enabled, and the separate listener requires explicit activation. Unchanged frozen releases do not contain this wiring. A separately approved rollout must configure **both** sides with `approved-presets-v1`, preset list `hops`, independently reviewed deny CIDRs covering all owner ranges, and separate pinned DNS endpoints. Application checks are not a substitute for default-deny network policy.
+Platform billing requires the isolated gateway. The gateway requires explicit activation. Both sides need `approved-presets-v1`, independently reviewed deny CIDRs covering all owner ranges, pinned DNS endpoints and default-deny network policy.
 
-| Built-in ID | Reviewed canonical base | First phase |
+| Built-in ID | Reviewed canonical base | Runtime profile |
 | --- | --- | --- |
-| `hops` | `https://hopsapi.com/v1` | Only supported candidate preset; separate approval required |
-| `k1kn` | `https://api.k1kn.com/openai/v1` | Off |
-| `deepseek` | `https://api.deepseek.com` | Off |
-| `openai` | `https://api.openai.com/v1` | Off |
+| `hops` | `https://hopsapi.com/v1` | Default or `official-text-v1` |
+| `openai` | `https://api.openai.com/v1` | `official-text-v1` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `official-text-v1` |
 
-The current runtime accepts only `hops`. Supporting any other preset requires a separately reviewed adapter scope and corresponding network policy. Custom/compatible/unknown IDs cannot be enabled by injecting a host or URL. User model configuration never controls DNS or relay addresses.
+Set `CORE_MODEL_RELAY_PRESET_PROFILE` on Core and `RELAY_PRESET_PROFILE` on the relay to `official-text-v1` for independently approved OpenAI and Gemini egress. Custom or unknown targets and caller-supplied URLs are rejected before dialing.
 
 ## Protocol and trust
 
@@ -21,6 +20,6 @@ The current runtime accepts only `hops`. Supporting any other preset requires a 
 
 ## Bounds and non-goals
 
-- One shared gateway pool of eight concurrent accepted connections, including pre-authentication. Saturated sockets close before TLS. Admission deadline: five seconds; total socket lifetime: 25 seconds. Pre-authentication framing uses Go's standard TLS limits; nested ClientHello reads are capped at 32 KiB. Relay streaming permits at most 2 MiB **per direction, per tunnel**, including nested ClientHello bytes in the upstream direction. First EOF, error or bound closes both sockets; no half-close/reuse or interval bandwidth guarantee.
+- One shared gateway pool of eight concurrent accepted connections, including pre-authentication. Saturated sockets close before TLS. Admission has a five-second deadline and total socket lifetime is 110 seconds. Pre-authentication framing uses Go's standard TLS limits. Nested ClientHello reads are capped at 32 KiB. Relay streaming permits at most 2 MiB per direction and tunnel, including nested ClientHello bytes in the upstream direction. The first EOF, error or bound closes both sockets.
 - Core preserves shared request rate/concurrency limits plus a separate shared eight-slot gate for actual gateway DNS/admission/socket work, independent of request accounting. Canceled admission closes the socket promptly. The successful socket owns its slot until closed or its hard expiry.
 - Tests use generated fixture identities, injected answers, in-memory connections and ephemeral loopback only. Their public-looking IPs are undialed numeric fixtures; successful paths dial only a local synthetic HTTPS server. This neither establishes live supplier reachability nor asserts production readiness. No real keys, requests, fees, provider qualification, network ACL changes or deployment.

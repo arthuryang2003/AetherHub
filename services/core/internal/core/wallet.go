@@ -76,24 +76,60 @@ type walletItem struct {
 }
 
 type walletView struct {
-	BalancePoints   int64        `json:"balance_points"`
-	AvailablePoints int64        `json:"available_points"`
-	HeldPoints      int64        `json:"held_points"`
-	Unit            string       `json:"unit"`
-	Items           []walletItem `json:"items"`
-	CanIssueCodes   bool         `json:"can_issue_codes"`
+	BalancePoints   int64             `json:"balance_points"`
+	AvailablePoints int64             `json:"available_points"`
+	HeldPoints      int64             `json:"held_points"`
+	Unit            string            `json:"unit"`
+	Items           []walletItem      `json:"items"`
+	CanIssueCodes   bool              `json:"can_issue_codes"`
+	Precision       walletPrecision   `json:"precision"`
+	ItemsMinor      []walletItemMinor `json:"items_minor"`
+}
+
+type walletPrecision struct {
+	Unit      string `json:"unit"`
+	Scale     int64  `json:"scale"`
+	Balance   int64  `json:"balance_minor"`
+	Available int64  `json:"available_minor"`
+	Held      int64  `json:"held_minor"`
+}
+
+type walletItemMinor struct {
+	RunID  string    `json:"run_id"`
+	Type   string    `json:"type"`
+	Amount int64     `json:"amount_minor"`
+	Unit   string    `json:"unit"`
+	At     time.Time `json:"at"`
+}
+
+const minorUnit = "point_minor"
+
+func walletBalance(s *State, tenant string) walletPrecision {
+	total, available := s.balanceMinor(tenant)
+	return walletPrecision{Unit: minorUnit, Scale: pointScale, Balance: total, Available: available, Held: total - available}
 }
 
 func walletSnapshot(s *State, tenant, kind string, limit int, owner bool) walletView {
-	total, available := s.balance(tenant)
-	items := []walletItem{}
-	for i := len(s.Ledger) - 1; i >= 0 && len(items) < limit; i-- {
+	precision := walletBalance(s, tenant)
+	total, available := wholePoints(precision.Balance), wholePoints(precision.Available)
+	out := walletView{
+		BalancePoints: total, AvailablePoints: available, HeldPoints: total - available,
+		Unit: pointUnit, Items: []walletItem{}, CanIssueCodes: owner,
+		Precision: precision, ItemsMinor: []walletItemMinor{},
+	}
+	for i := len(s.Ledger) - 1; i >= 0 && (len(out.Items) < limit || len(out.ItemsMinor) < limit); i-- {
 		row := s.Ledger[i]
 		if row.Tenant == tenant && (kind == "" || row.Type == kind) {
-			items = append(items, walletItem{row.RunID, row.Type, row.Amount, pointUnit, row.At})
+			exact := row.amountMinor()
+			if len(out.ItemsMinor) < limit {
+				out.ItemsMinor = append(out.ItemsMinor, walletItemMinor{row.RunID, row.Type, exact, minorUnit, row.At})
+			}
+			if exact%pointScale == 0 && len(out.Items) < limit {
+				out.Items = append(out.Items, walletItem{row.RunID, row.Type, exact / pointScale, pointUnit, row.At})
+			}
 		}
 	}
-	return walletView{total, available, total - available, pointUnit, items, owner}
+	return out
 }
 
 func (a *API) wallet(c *gin.Context) {
@@ -136,7 +172,7 @@ func (a *API) issueInviteCode(c *gin.Context) {
 	if !a.requireWalletOwner(c) {
 		return
 	}
-	if !a.registrationOpen() {
+	if !a.registrationOpen() && !(a.emailMode() && a.publicRegistrationOpen()) {
 		respondError(c, problem(503, "registration_unavailable", "Registration is not available"))
 		return
 	}
@@ -254,8 +290,8 @@ func (a *API) redeemWalletCode(c *gin.Context) {
 		if !found || code.Kind != walletCodePoints || !code.UsedAt.IsZero() || !code.ExpiresAt.After(at) || code.Points < 1 || code.Points > walletCodeMax {
 			return invalidWalletCode()
 		}
-		total, available := s.balance(tenant)
-		if total > math.MaxInt64-code.Points || available > math.MaxInt64-code.Points {
+		total, available := s.balanceMinor(tenant)
+		if total > math.MaxInt64-code.Points*pointScale || available > math.MaxInt64-code.Points*pointScale {
 			return problem(409, "wallet_balance_limit", "Wallet balance limit reached")
 		}
 		code.UsedAt, code.UsedBy, code.UsedTenant, code.UsedKey, code.UsedRef = at, actor, tenant, key, ref

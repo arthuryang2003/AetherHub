@@ -1,4 +1,4 @@
-export const publicBearerMode=process.env.NEXT_PUBLIC_PUBLIC_BEARER==='1';
+// Legacy public-bearer mode only. The email-cookie mode never holds a credential in page memory.
 
 export function memorySession(){
   let session:{token:string;expires?:number}|null=null;

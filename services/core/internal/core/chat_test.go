@@ -8,6 +8,24 @@ import (
 	"time"
 )
 
+func TestChatLegacyCookieConversationWithoutPrimaryDevice(t *testing.T) {
+	path, _ := testPrivateAccounts(t)
+	accounts, err := readAccounts(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := setup(t, nil)
+	h := (&API{Engine: f.engine, PrivateAccounts: accounts, Origin: emailTestOrigin}).Handler()
+	w := req(h, "POST", "/api/session", nil, `{"username":"operator-a","password":"test-private-password"}`, nil)
+	expect(t, w, 200)
+	cookie := emailTestCookie(t, w)
+	w = req(h, "POST", chatTestBase, cookie, `{"title":"Synthetic legacy conversation"}`, nil)
+	expect(t, w, 201)
+	id := unpack[chatDetail](t, w).ID
+	expect(t, req(h, "GET", chatTestBase+"/"+id, cookie, "", map[string]string{chatTestGuard: "ignored"}), 200)
+	expect(t, req(h, "GET", chatTestPrimary, cookie, "", nil), 404)
+}
+
 type conversationAdapter struct {
 	calls     int
 	histories [][]ChatMessage

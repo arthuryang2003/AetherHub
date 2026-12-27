@@ -36,6 +36,7 @@ type Engine struct {
 	K1KNModel              string
 	K1KNDailyLimit         int
 	publicModelMode        bool
+	emailCookie            bool
 	hopsAccess, k1knAccess modelAccess
 }
 
@@ -71,7 +72,11 @@ func finish(s *State, r *Run, at time.Time) {
 	}
 	r.KeyHash = ""
 	s.ledger(*r, "release", r.Budget-r.Spent, at)
-	s.log(r.ID, "Run settled; unused budget released.", at)
+	if r.Budget == 0 {
+		s.log(r.ID, "Free run settled.", at)
+	} else {
+		s.log(r.ID, "Run settled; unused budget released.", at)
+	}
 }
 
 func meter(s *State, r *Run, at time.Time) {
@@ -310,8 +315,12 @@ func (e *Engine) Step(ctx context.Context) error {
 	var receiptErr error
 	var releasedAt time.Time
 	var result *RunResult
-	if job.Kind == "start" && claimed.Mode == "copy" && e.Assistant != nil {
-		result, receiptErr = e.Assistant.runOffline(ctx, claimed)
+	if job.Kind == "start" && claimed.Mode == "copy" {
+		if e.Assistant != nil {
+			result, receiptErr = e.Assistant.runOffline(ctx, claimed)
+		} else if e.emailCookie {
+			receiptErr = errors.New("offline workflow service is not configured")
+		}
 	}
 	if job.Kind == "stop" && claimed.Mode == "live" && !claimed.ReleaseVerified {
 		if e.Runtime == nil {
@@ -342,13 +351,18 @@ func (e *Engine) Step(ctx context.Context) error {
 		switch job.Kind {
 		case "start":
 			if r.Status == preparing {
+				freeCPU := r.Mode == "copy" && freeCPUApp(r.AppID)
 				if receiptErr != nil {
 					r.StopTarget, r.Error = failed, "Offline workflow could not process the supplied input"
 					finish(s, &r, at)
 					s.log(r.ID, "Offline workflow failed before billing; no points charged.", at)
 				} else if result != nil {
-					if err := addSpend(s, &r, r.Fee+1, at); err != nil {
-						return err
+					// An older queued copy run may already have a hold. Settle
+					// it without a new charge and release its unused budget.
+					if !freeCPU {
+						if err := addSpend(s, &r, r.Fee+1, at); err != nil {
+							return err
+						}
 					}
 					r.Result, r.StopTarget = result, succeeded
 					finish(s, &r, at)
@@ -358,8 +372,10 @@ func (e *Engine) Step(ctx context.Context) error {
 					r.KeyExpires = at.Add(30 * time.Minute)
 					if r.Mode == "demo" || r.Mode == "copy" {
 						r.StartedAt, r.MeteredAt = at, at
-						if err := addSpend(s, &r, r.Fee, at); err != nil {
-							return err
+						if !freeCPU {
+							if err := addSpend(s, &r, r.Fee, at); err != nil {
+								return err
+							}
 						}
 					}
 					s.log(r.ID, "Run started ("+r.Mode+").", at)

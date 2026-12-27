@@ -1,0 +1,131 @@
+(aetherhub_v2_local_web_guard) {
+	@web_disabled expression `'{$AETHER_V2_LOCAL_WEB:off}' != 'on' && !path('/api', '/api/*', '/_internal', '/_internal/*')`
+	respond @web_disabled 503
+}
+
+(aetherhub_v2_routes) {
+	@auth_mail {
+		method POST
+		path /api/auth/email/start /api/auth/email/verify
+	}
+	@api path /api /api/*
+	@legacy path /api/gpu /api/gpu/* /api/live-trial /api/live-trial/* /_internal /_internal/*
+	@stream {
+		method GET
+		path_regexp v2_app_stream ^/api/app-sessions/aps_[0-9a-f]{32}/stream$
+	}
+	@node_chunk {
+		method POST
+		path_regexp v2_node_chunk ^/api/node/session/aps_[0-9a-f]{32}/chunk$
+	}
+	@node_control {
+		method POST
+		path /api/node/device/start /api/node/device/poll /api/node/heartbeat /api/node/pause /api/node/resume /api/node/logout /api/node/task/* /api/node/session/*
+		not path_regexp v2_node_upload ^/api/node/session/aps_[0-9a-f]{32}/chunk$
+	}
+	@chat_poll {
+		method POST
+		path /api/node/chat/poll
+	}
+	@chat_result {
+		method POST
+		path /api/node/chat/result
+	}
+	@chat_writes expression `({http.request.method} == 'POST' && {http.request.uri.path}.matches('^/api/chat/conversations(/[^/]+/messages)?$')) || (({http.request.method} == 'PATCH' || {http.request.method} == 'DELETE') && {http.request.uri.path}.matches('^/api/chat/conversations/[^/]+$'))`
+	@chat_bind {
+		method PUT
+		path /api/chat/primary-device
+	}
+	@model_inference {
+		method POST
+		path_regexp v2_model_inference ^/api/(model-inference|(platform/)?model-services/[^/]+/test)$
+	}
+	@model_control expression `({http.request.method} in ['POST', 'PUT', 'PATCH']) && {http.request.uri.path}.matches('^/api/(model-inference/authorizations|(platform/)?model-services(/[^/]+(/(connection|models(/refresh|/[^/]+(/pricing)?)?))?)?)$')`
+	@model_upstream_wait {
+		method POST
+		path_regexp v2_model_wait ^/api/(model-inference|(platform/)?model-services/[^/]+/(test|connection|models/refresh))$
+	}
+	# Preserve Node-Lease on machine routes so Core can enforce where it is allowed.
+	@strip_node_lease expression `!(({http.request.method} == 'GET' && {http.request.uri.path}.matches('^/api/node/task/[^/]+$')) || ({http.request.method} == 'POST' && {http.request.uri.path}.matches('^/api/node/(device/(start|poll)|heartbeat|pause|resume|logout|task/(claim|[^/]+/complete)|session/(claim|[^/]+/(command|ready|chunk|end))|chat/(poll|result))$')))`
+	route {
+		respond @legacy 404
+		request_header -X-Aether-*
+		request_header -X-Runtime-Secret
+		request_header -Proxy-Authorization
+		request_header -Forwarded
+		request_header -X-Real-IP
+		request_header -GPU-Lease
+		request_header -Live-Lease
+		request_header @strip_node_lease -Node-Lease
+		header {
+			Referrer-Policy no-referrer
+			defer
+		}
+		header @api {
+			Cache-Control "no-store, no-transform"
+			defer
+		}
+		request_body @auth_mail {
+			max_size 4096
+		}
+		request_body @node_chunk {
+			max_size 90112
+		}
+		request_body @node_control {
+			max_size 73728
+		}
+		request_body @chat_poll {
+			max_size 128
+		}
+		request_body @chat_result {
+			max_size 2097152
+		}
+		request_body @chat_writes {
+			max_size 262144
+		}
+		request_body @chat_bind {
+			max_size 512
+		}
+		request_body @model_inference {
+			max_size 393216
+		}
+		request_body @model_control {
+			max_size 8192
+		}
+		reverse_proxy @auth_mail {args[0]} {
+			header_up X-Aether-Client-IP {http.request.remote.host}
+			header_up X-Aether-Registration-Auth {$AETHER_V2_GATEWAY_TRUST}
+			header_down -X-Aether-*
+		}
+		reverse_proxy @stream {args[0]} {
+			header_up Accept-Encoding identity
+			header_down -X-Aether-*
+			flush_interval 20ms
+		}
+		reverse_proxy @model_upstream_wait {args[0]} {
+			lb_retries 0
+			lb_try_duration 0s
+			header_down -X-Aether-*
+			header_down -GPU-Lease
+			header_down -Live-Lease
+			header_down -Node-Lease
+			transport http {
+				# Core dispatch can take 95s, with additional time for admission and settlement.
+				response_header_timeout 110s
+				keepalive off
+			}
+		}
+		# Core validates the exact Origin and handles browser vs. machine
+		# credentials on the registered method/path. Preserve Cookie so
+		# machine endpoints can explicitly reject requests that carry it.
+		reverse_proxy @api {args[0]} {
+			header_down -X-Aether-*
+			header_down -GPU-Lease
+			header_down -Live-Lease
+			header_down -Node-Lease
+		}
+		reverse_proxy {args[1]} {
+			header_down -X-Aether-*
+		}
+	}
+}

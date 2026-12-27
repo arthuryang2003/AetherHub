@@ -1,0 +1,60 @@
+# AetherHub 2.0 内测验收
+
+在 `tests/e2e` 目录运行。脚本使用 Node.js 22 自带模块。浏览器用例使用本机 Chrome、Edge 或 Chromium，也支持用 `AETHER_E2E_CHROME` 指定本机可执行文件。自测使用本机 OpenSSL 生成短期证书。
+
+## 脚本自测
+
+```powershell
+Get-ChildItem -File -Filter '*.mjs' | ForEach-Object { node --check $_.Name; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+node --test selftest.mjs p34.selftest.mjs
+```
+
+合成用例验证实例字段、TCP 审计解析、SMTP 域限制探针、邀请码断言和历史分页。实际 Chromium 连接随机回环端口上的临时 HTTPS 夹具，验证回执丢失恢复及出站阻断。夹具结果计入脚本自测。
+
+运行器仅将文件写入 `.local/`。邀请码、验证码、Cookie、设备凭据和原始响应体在内存中处理，报告和截图不记录这些值。正式视觉截图保存在 `.local/visual-*/`，只拍摄关闭登录弹窗后的页面。临时 Chromium 配置和自测证书随运行清理。
+
+## 本地正式联调
+
+使用 [Windows 原生隔离配置](../../deploy/README.v2-local.md) 的 `up` 模式。本套件只读 `deploy/.aether/v2-parallel-native/e2e-instance.json`、当前实例公共 CA 和 PostgreSQL PID 文件。预检核验 32 位十六进制实例标识及短期有效期、固定回环入口、PostgreSQL 标识、启动器进程、服务监听 PID、TLS、Mailpit SMTP 收件人域和 Core 能力。Web 用例同时要求证明记录 Web 回环监听。实例标记与随机批次共同生成唯一的 `@example.test` 测试地址。实例证明的新鲜度指当前启动和监听归属，数据库是否为空需单独取证。
+
+脚本以 Windows TCP 监听表确认所列端口只绑定回环，以开始和结束两次 TCP 快照检查所列 PID 当时的非回环对端。SMTP 探针只交换控制命令，检查 `@example.test` 可用以及 `@outside.invalid` 被拒。浏览器另外检查实际 CDP 和拒绝代理计数。持续服务端出站、短时 TCP、UDP、子进程、真实邮件及支付审计单列未验证。
+
+```powershell
+node api.mjs
+node browser.mjs --instance $approvedInstance
+node browser.mjs workflows --instance $approvedInstance
+# 使用关闭注册的隔离实例
+node api.mjs registration-closed
+# 专用开启注册实例，保留现场超过 24 小时
+node api.mjs invite-expiry
+```
+
+开启注册表示允许邀请注册。脚本用 `operator@example.test` 从 Mailpit 收码，登录后通过 `POST /api/owner/invites` 签发 24 小时、单次使用的邀请码。Core 当前限制同一入口来源每十分钟三次发码。正常 API/UI 发码遇到限流时按真实 `Retry-After` 等待，专门的单邮箱冷却测试宜从没有其他发码的实例开始。自然过期用例使用本轮签发的真实邀请码，在同一实例持续运行至到期，邀请码始终留在内存中。到期后才申请新的邮箱验证码，验证过期码返回 `400 invalid_invite`，同一邮箱挑战换用有效邀请码可注册并只获得一笔 30 点。
+
+| 入口 | 关键断言 |
+| --- | --- |
+| API 开启注册 | 旧密码注册和登录禁用。验证码优先校验。新邮件无邀为 `400 invite_required`，错邀、已用为 `400 invalid_invite`，不发会话；原验证码补填可继续。 |
+| API 并发 | 同一邮箱验证码和同一邀请并发 20 次，1 个 200、19 个 `409 challenge_used`，只收到一个有效 Cookie、一次初始 30 点。两邮箱争用一个邀请，1 个 200、1 个 `400 invalid_invite`，失败邮箱用原验证码和新邀请创建独立账号。 |
+| API 已有身份 | 管理员无邀登录，已有普通账号无邀重登历史；已有管理员和普通账号传入的有效邀请仍可被随后新邮箱使用。匿名或普通账号不能签发邀请。 |
+| API 关闭注册 | 已知管理员和新邮箱都得到同一 202 响应结构和固定字段，挑战 ID 各自独立；仅管理员邮箱可收信并登录，管理员签发新邀请返回 503。 |
+| Windows 匿名访问 | 公共目录只返回空列表和内测标志；安装包、条款和同意均返回 401，无安装器字节、下载头或版本元数据。网页展示内测说明和登录操作。 |
+| 普通任务 API 回归 | 五次验证码错误锁定、冷却、Cookie 续期与撤销、`livetalking` 推荐、跨账号模型/设备/钱包/历史隔离、三项免费平台 CPU 应用（商品文案、CSV 分析、知识检索）真实输出且余额保持 30、原幂等键查回、重登历史和带真实数据的游标翻页。 |
+| 聊天 API 边界 | 原始无 `assistant` 的旧 POST 和带 `assistant` 的旧会话及消息载荷返回 `400 invalid_chat_request`，旧代理路由返回 404。主电脑查询公布 `X-Chat-Primary-Device: required`，未绑定时当前列表及创建返回 `409 chat_primary_required`。校验任务列表与积分钱包保持一致。 |
+| 浏览器回归 | 邀请注册与原操作恢复、粘贴归一化、倒计时、刷新与多标签、`/dashboard` 主输入模型选择器不自动选收费模型、免费 CPU 商品文案（余额保持 30）、复制、设备配对与本地摘要入口、退出撤销双标签、重登历史、回执丢失后按原幂等键查询且零扣费、市场返回与视觉四视口。 |
+| 浏览器工作流回归 | `node browser.mjs workflows` 使用独立的新邀请账号，验证 CSV 与知识表单的专用字段、缺原文时阻止提交、500 行 CSV 报告、知识原文前导空行与出处行号，以及商品主题 120/121 Unicode 码点边界。成功时验证真实输出、零扣费（余额不变）和原样历史，历史读取不扣点。 |
+
+## 路径区分与后续真实跨端条件
+
+- **普通隔离路径（`api.mjs` / `browser.mjs` / `p34.mjs`）**：使用 `127.0.0.2:56443` + Mailpit + 独立 PG + Python Agents，模型出站与推理默认关闭（`model_service_transport_enabled: false`, `model_service_inference_enabled: false`），验证邀请制注册、会话/跨账号隔离、三项免费平台 CPU 应用、设备配对入口和 `chat-history-v1` 历史恢复协议。
+- **路径 B 模型夹具路径（`path-b-browser.mjs` + `services/core/LOCAL_MODEL_FIXTURE.md` + `apps/node/README.windows-host.md`）**：使用 `127.0.0.3:57643` + `deploy/.aether/v2-model-fixture/run-<instance>/` + `local-model-fixture.exe` + 原生 Windows Node EXE，严格校验实例证明中的 PID、`run-<instance>` 路径、`core_build.exe`、`core_sha256`、`ca_sha256`、`database.role` 与隔离配置。统一执行入口：
+  ```powershell
+  node path-b-browser.mjs --instance $approvedInstance --node-exe ..\..\apps\node\.aether\v2-browser-node\DO-NOT-DISTRIBUTE-node-v2-model.exe --scenario full
+  ```
+  验证浏览器配对、由浏览器发起真实 `cpu-summary-v1` 任务并比对浏览器任务 ID / API / 原生节点 `CPU task claimed` 与 `CPU task receipt` 日志、多轮对话与 24 KiB 主电脑存储、原生进程重启恢复（新旧 PID 不同且历史完整恢复）、暂停/掉线/临时聊天手动保存以及未知回执只读查询。
+- **后续真实跨端联调所需条件**：需待 Core、Deploy 隔离启动器及 Windows 节点（绑定对应 HTTPS Origin 与本次 CA）就绪后，由队长指定唯一跨端执行者启动；禁止在无独立实例证明或共用环境直接执行真实外发或跨端测试。
+
+两个浏览器入口的 `$approvedInstance` 是队长认可的实例证明中 `instance` 字段，要求证明包含当前 `56881` Web 监听。也可使用 `--web-profile $managedBasename` 消费 Web 席位已运行并批准的项目受管实例。命名、端口及核验条件见联合验收说明。工作流回归使用专用合成邮箱，额度与普通浏览器路径的 30→27 独立。同一隔离库的发码限额在重启后保留，运行 API 或浏览器套件前按服务返回的 `Retry-After` 留出窗口。[P3/P4 联合验收](P34-acceptance.md)
+
+此前真实定点复验覆盖了旧聊天路径。完整 `node api.mjs` 需待共享网关与主电脑请求头契约就绪后复跑，夹具自测和定点日志各自单列。
+
+隔离实例未配置获准安装包时，匿名拒绝可验证，已获资格账号的包、条款与同意闭环单列未验证。短期自测没有等待真实邀请到期。失败释放冻结和重启后的验证码锁定由隔离启动器 `verify` 的独立故障用例覆盖。数据库中的账号/会话行数、历史同时间戳的真实数据、聊天落盘审计和主电脑无设备分支需要各自的隔离取证。基础版、CUDA、NVIDIA 和实际音视频需要对应的获准 Windows 候选及独立实机用例。

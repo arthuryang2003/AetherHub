@@ -1,4 +1,4 @@
-import {apiResponse,esc,publicBearerMode} from './api-client';
+import {apiResponse,esc,publicWorkspace} from './api-client';
 
 type SnapshotHandlers={snapshot:(data:string)=>void;online:(value:boolean)=>void;refresh:()=>void};
 
@@ -26,7 +26,7 @@ export function snapshotParser(emit:(data:string)=>void){
 
 export function watchSnapshots(runId:string, handlers:SnapshotHandlers){
   const path=`/runs/${esc(runId)}/events`;
-  if(!publicBearerMode){
+  if(!publicWorkspace){
     const source=new EventSource(`/api${path}`);
     source.addEventListener('snapshot',(event:MessageEvent<string>)=>handlers.snapshot(event.data));
     source.onopen=()=>{handlers.online(true);handlers.refresh();};

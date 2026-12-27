@@ -46,11 +46,11 @@ func (a *API) createRun(c *gin.Context) {
 		in.BudgetPoints = nil
 	}
 	key := c.GetHeader("Idempotency-Key")
-	if len(key) < 1 || len(key) > 128 || strings.TrimSpace(key) != key || strings.ContainsAny(key, "\t\r\n") {
+	if !validRunKey(key) || (a.emailMode() && len(c.Request.Header.Values("Idempotency-Key")) != 1) {
 		respondError(c, problem(400, "idempotency_key_required", "A valid Idempotency-Key is required"))
 		return
 	}
-	if in.Budget < platformFee+1 || in.Budget > maxBudget || in.Instance == "" || in.Permissions == nil || (in.Mode != "demo" && in.Mode != "live" && in.Mode != "copy" && !isExternalModelMode(in.Mode)) {
+	if in.Budget < 0 || (in.Mode != "copy" && in.Budget < platformFee+1) || in.Budget > maxBudget || in.Instance == "" || in.Permissions == nil || (in.Mode != "demo" && in.Mode != "live" && in.Mode != "copy" && !isExternalModelMode(in.Mode)) {
 		respondError(c, problem(400, "invalid_run", "Invalid run mode, budget or permissions"))
 		return
 	}
@@ -64,7 +64,7 @@ func (a *API) createRun(c *gin.Context) {
 	b, _ := json.Marshal(in)
 	fp := digest(string(b))
 	tenant := tenantOf(c)
-	index := tenant + ":" + digest(key)
+	index := runKeyIndex(tenant, key)
 	ctx := c.Request.Context()
 	var out runView
 	prior := func(s *State) (bool, error) {
@@ -84,6 +84,11 @@ func (a *API) createRun(c *gin.Context) {
 	}
 	var already bool
 	err := a.Engine.Store.Read(ctx, func(s *State) error {
+		if a.emailMode() {
+			if err := a.checkStoredActor(c, s); err != nil {
+				return err
+			}
+		}
 		var err error
 		already, err = prior(s)
 		if err != nil || already {
@@ -99,13 +104,17 @@ func (a *API) createRun(c *gin.Context) {
 		jsonOutput(c, 200, out, err)
 		return
 	}
-	if in.Mode == "live" && (a.PublicBearer || a.Engine.Runtime == nil || !a.Engine.Runtime.Available(ctx)) {
+	if in.Mode == "live" && (a.publicAccounts() || a.Engine.Runtime == nil || !a.Engine.Runtime.Available(ctx)) {
 		respondError(c, problem(503, "live_unavailable", "Live runtime is not configured or unavailable"))
+		return
+	}
+	if a.emailMode() && in.Mode == "copy" && a.Engine.Assistant == nil {
+		respondError(c, problem(503, "workflow_unavailable", "Offline workflow service is not configured"))
 		return
 	}
 	usesExternalModel := isExternalModelMode(in.Mode)
 	provider := a.Engine.modelProvider(in.Mode)
-	if usesExternalModel && !provider.available() {
+	if usesExternalModel && (a.emailMode() || !provider.available()) {
 		respondError(c, problem(503, in.Mode+"_unavailable", provider.displayName+" is not configured"))
 		return
 	}
@@ -127,6 +136,11 @@ func (a *API) createRun(c *gin.Context) {
 	}
 	status := 201
 	err = a.Engine.Store.Update(ctx, func(s *State) error {
+		if a.emailMode() {
+			if err := a.checkStoredActor(c, s); err != nil {
+				return err
+			}
+		}
 		if ok, err := prior(s); ok {
 			status = 200
 			return err
@@ -174,23 +188,33 @@ func (a *API) createRun(c *gin.Context) {
 				return problem(409, "instance_in_use", "This instance already has a non-terminal run")
 			}
 		}
-		_, available := s.balance(tenant)
-		if in.Budget > available {
-			return problem(409, "insufficient_balance", "Available balance is below the requested budget")
+		budget, fee := in.Budget, app.Fee
+		if in.Mode == "copy" && freeCPUApp(app.ID) {
+			// Keep the original request fingerprint for retries from legacy clients.
+			budget, fee = 0, 0
+		} else {
+			_, available := s.balance(tenant)
+			if budget > available {
+				return problem(409, "insufficient_balance", "Available balance is below the requested budget")
+			}
 		}
 		at := a.Engine.now()
-		r := Run{ID: id, Tenant: tenant, InstanceID: i.ID, AppID: i.AppID, Version: i.Version, Mode: in.Mode, Status: pending, Budget: in.Budget, Permissions: in.Permissions, CreatedAt: at, UpdatedAt: at, Rate: app.Rate, Fee: app.Fee, Config: i.Config}
+		r := Run{ID: id, Tenant: tenant, InstanceID: i.ID, AppID: i.AppID, Version: i.Version, Mode: in.Mode, Status: pending, Budget: budget, Permissions: in.Permissions, CreatedAt: at, UpdatedAt: at, Rate: app.Rate, Fee: fee, Config: i.Config}
 		if usesExternalModel {
 			if err := a.checkPublicModelAccess(in.Mode, actor, at); err != nil {
 				return err
 			}
-			r.ProviderModel, r.ProviderActor, r.PublicProviderRun = provider.model, actor, a.PublicBearer
+			r.ProviderModel, r.ProviderActor, r.PublicProviderRun = provider.model, actor, a.publicAccounts()
 		}
 		s.Runs[id] = r
 		s.Idempotency[index] = Idempotency{id, fp}
-		s.ledger(r, "freeze", r.Budget, at)
 		s.Jobs["start:"+id] = Job{RunID: id, Due: at, Kind: "start"}
-		s.log(id, "Budget frozen and run queued.", at)
+		if r.Budget > 0 {
+			s.ledger(r, "freeze", r.Budget, at)
+			s.log(id, "Budget frozen and run queued.", at)
+		} else {
+			s.log(id, "Free run queued.", at)
+		}
 		out = r.public()
 		return nil
 	})
@@ -225,19 +249,36 @@ func (a *API) owned(ctx context.Context, tenant, id string) (r Run, err error) {
 	})
 	return
 }
+func (a *API) canReadBrowserRun(c *gin.Context, s *State, r Run) bool {
+	return (!a.emailMode() || r.ChatID == "") && canReadRun(s, r, tenantOf(c), c.GetString(usernameKey))
+}
+
 func (a *API) getRun(c *gin.Context) {
 	var r Run
 	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
+		if a.emailMode() {
+			if err := a.checkStoredActor(c, s); err != nil {
+				return err
+			}
+		}
 		v, ok := s.Runs[c.Param("id")]
-		if !ok || !canReadRun(s, v, tenantOf(c), c.GetString(usernameKey)) {
+		if !ok || !a.canReadBrowserRun(c, s, v) {
 			return missing()
 		}
 		r = v
 		return nil
 	})
+	if a.emailMode() {
+		jsonOutput(c, 200, runDetail{r.public(), r.Config}, err)
+		return
+	}
 	jsonOutput(c, 200, r.public(), err)
 }
 func (a *API) listRuns(c *gin.Context) {
+	if a.emailMode() {
+		a.listRunHistory(c)
+		return
+	}
 	out := []runView{}
 	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
 		for _, r := range s.Runs {
@@ -258,9 +299,14 @@ func (a *API) listRuns(c *gin.Context) {
 func (a *API) stopRun(c *gin.Context) {
 	var out runView
 	err := a.Engine.Store.Update(c.Request.Context(), func(s *State) error {
+		if a.emailMode() {
+			if err := a.checkStoredActor(c, s); err != nil {
+				return err
+			}
+		}
 		id := c.Param("id")
 		r, ok := s.Runs[id]
-		if !ok || !canReadRun(s, r, tenantOf(c), c.GetString(usernameKey)) {
+		if !ok || !a.canReadBrowserRun(c, s, r) {
 			return missing()
 		}
 		at := a.Engine.now()
@@ -277,7 +323,7 @@ func (a *API) logs(c *gin.Context) {
 	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
 		id := c.Param("id")
 		r, ok := s.Runs[id]
-		if !ok || !canReadRun(s, r, tenantOf(c), c.GetString(usernameKey)) {
+		if !ok || !a.canReadBrowserRun(c, s, r) {
 			return missing()
 		}
 		out = append(out, s.Logs[id]...)
@@ -290,7 +336,7 @@ func (a *API) ledger(c *gin.Context) {
 	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
 		for n := len(s.Ledger) - 1; n >= 0; n-- {
 			l := s.Ledger[n]
-			if l.Tenant == tenantOf(c) {
+			if l.Tenant == tenantOf(c) && l.Minor%pointScale == 0 {
 				out = append(out, l.public())
 			}
 		}
@@ -311,7 +357,7 @@ func (a *API) events(c *gin.Context) {
 				return problem(401, "unauthenticated", "Sign in required")
 			}
 			r, ok := s.Runs[id]
-			if !ok || !canReadRun(s, r, tenant, sess.Username) {
+			if !ok || !a.canReadBrowserRun(c, s, r) {
 				return missing()
 			}
 			out = r.public()

@@ -48,6 +48,37 @@ def test_recommend_catalog_and_template_ignore_model_without_verified_run():
         assert response.json()["source"] == "template" and KEY not in response.text
 
 
+@pytest.mark.parametrize(
+    ("query", "visible", "match", "expected"),
+    [
+        ("数字人试播", ["livetalking", "copywriter"], "exact", {"livetalking"}),
+        ("数字人试播", ["digital-human", "copywriter"], "none", set()),
+        ("只写商品文案，不直播", ["livetalking", "copywriter"], "exact", {"copywriter"}),
+        ("数字人直播，准备文案，检查 CSV，查知识库",
+         ["livetalking", "copywriter", "csv-insights", "knowledge-digest"],
+         "choices", {"livetalking", "copywriter", "csv-insights"}),
+        ("不明确的请求", ["livetalking"], "none", set()),
+        ("数字人直播", [], "none", set()),
+    ],
+)
+def test_candidate_recommendation_uses_only_the_supplied_catalog(query, visible, match, expected):
+    kinds = {"livetalking": "live", "digital-human": "live", "copywriter": "copy",
+             "csv-insights": "offline", "knowledge-digest": "offline"}
+    catalog = [{"id": app_id, "name": app_id, "kind": kinds[app_id]} for app_id in visible]
+    with client(lambda _: pytest.fail("recommendation must not call a provider")) as api:
+        response = api.post("/recommend", headers=AUTH, json={
+            "query": query, "catalog": catalog, "response_format": "candidates",
+        })
+    assert response.status_code == 200
+    result = response.json()
+    assert result["match"] == match
+    assert len(result["candidates"]) == len(expected)
+    assert {candidate["app_id"] for candidate in result["candidates"]} == expected
+    for candidate in result["candidates"]:
+        assert candidate["reason"]
+        assert set(candidate["prefill"]) == {"product", "script"}
+
+
 def test_read_only_public_github_metadata_and_own_credentials():
     def handle(request):
         assert request.method == "GET" and str(request.url) == "https://api.github.com/repos/demo/copy"

@@ -1,0 +1,39 @@
+/* Shared pieces for the static drafts. Product tokens come from app/brand.css. */
+*{box-sizing:border-box}html{color-scheme:dark}
+body{margin:0;background:var(--ah-console);color:var(--ah-text);font:15px/1.6 var(--ah-font);-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,ul,ol,dl,dd{margin:0;padding:0}ul,ol{list-style:none}
+a{color:inherit;text-decoration:none}button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--ah-accent);outline-offset:3px;border-radius:6px}
+[data-i]{display:inline-flex;align-items:center;gap:8px}.nw{white-space:nowrap}
+svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.logo{display:inline-flex;align-items:center;gap:10px;font-weight:650;font-size:17px;letter-spacing:-.01em}
+.logo svg{width:24px;height:24px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:48px;padding:0 22px;border-radius:12px;font-weight:600;white-space:nowrap}
+.btn.primary{background:var(--ah-accent);color:var(--ah-on-accent)}.btn.primary:hover{background:#dcff3d}
+.btn.quiet{background:rgba(255,255,255,.08)}.btn.quiet:hover{background:rgba(255,255,255,.13)}
+.btn.line{border:1px solid var(--ah-line-hi)}.btn.small{height:36px;padding:0 14px;border-radius:10px;font-size:14px}
+.muted{color:var(--ah-muted)}.dim{color:var(--ah-dim)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ah-online);display:inline-block;flex:none}
+.draft-tag{position:fixed;left:50%;top:2px;transform:translateX(-50%);z-index:50;font-size:11px;line-height:14px;color:var(--ah-dim);white-space:nowrap;pointer-events:none}
+/* console frame */
+.app{display:grid;grid-template-columns:256px minmax(0,1fr);height:100dvh;overflow:hidden}
+.app.min{grid-template-columns:64px minmax(0,1fr)}
+.side{border-right:1px solid var(--ah-line);display:flex;flex-direction:column;padding:16px 12px 12px;min-height:0}
+.side-top{display:flex;justify-content:space-between;align-items:center;padding:0 8px 0 8px;height:36px}
+.device{display:flex;align-items:center;gap:10px;height:56px;padding:0 12px;margin:16px 0 12px;border-radius:16px;background:var(--ah-card);border:1px solid var(--ah-line);width:100%;text-align:left}
+.device small{display:flex;align-items:center;gap:6px;color:var(--ah-muted);font-size:12px;line-height:1.3}.device b{display:block;font-weight:600;font-size:14px;line-height:1.35}
+.nav a,.side-foot a,.recent a{display:flex;align-items:center;gap:11px;height:36px;padding:0 10px;border-radius:10px;color:var(--ah-muted);font-size:14px;white-space:nowrap;overflow:hidden}
+.nav a:hover,.side-foot a:hover,.recent a:hover{background:var(--ah-card);color:var(--ah-text)}
+.nav a.on{background:var(--ah-card-hi);color:var(--ah-text)}
+.recent{flex:1;overflow:auto;min-height:0;margin-top:14px;padding-top:12px;border-top:1px solid var(--ah-line)}
+.recent h2{font-size:12px;font-weight:500;color:var(--ah-dim);padding:0 10px 6px}.recent a{display:block;line-height:34px;height:34px;text-overflow:ellipsis}
+.side-foot{border-top:1px solid var(--ah-line);padding-top:8px}
+.side-foot b{margin-left:auto;color:var(--ah-text);font-weight:600;font-variant-numeric:tabular-nums}
+.pane{min-width:0;min-height:0;overflow:auto;position:relative}
+.min .side{align-items:center;padding-inline:8px}.min .side-top{flex-direction:column;height:auto;gap:10px;padding:0}
+.min .label,.min .recent,.min .device div,.min .side-foot b{display:none}.min .device{width:40px;height:40px;justify-content:center;padding:0;border-radius:12px}
+.min .nav a,.min .side-foot a{width:40px;justify-content:center;padding:0}.min .side-foot{margin-top:auto}
+.mobile-bar{display:none}
+@media(max-width:767px){.app,.app.min{display:block;height:auto;min-height:100dvh;overflow:visible}.side{display:none}.pane{overflow:visible}
+.mobile-bar{display:flex;align-items:center;justify-content:space-between;height:56px;padding:0 16px;border-bottom:1px solid var(--ah-line)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

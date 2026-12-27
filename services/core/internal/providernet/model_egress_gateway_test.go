@@ -161,7 +161,7 @@ func TestModelEgressGatewayNestedHTTPAndVendorTrust(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case req.Method == http.MethodGet && req.URL.RequestURI() == "/v1/models":
+				case req.Method == http.MethodGet && req.URL.RequestURI() == "/v1/models?protocol=openai-completions":
 					fmt.Fprint(w, `{"data":[{"id":"fixture-model"}]}`)
 				case req.Method == http.MethodPost && req.URL.RequestURI() == "/v1/chat/completions":
 					body, err := io.ReadAll(io.LimitReader(req.Body, 2048))
@@ -438,11 +438,36 @@ func TestModelEgressGatewayRejectsBadPreludeAndNestedHello(t *testing.T) {
 	}
 }
 
+func TestModelEgressGatewayDeploymentProfiles(t *testing.T) {
+	for _, tc := range []struct {
+		presets, profile string
+		allowed          bool
+	}{
+		{"hops", "", true},
+		{"openai", "", false},
+		{"hops,openai,gemini", "", false},
+		{"openai", officialTextRelayProfile, true},
+		{"hops,openai,gemini", officialTextRelayProfile, true},
+		{"hops,deepseek", officialTextRelayProfile, false},
+		{"hops,k1kn", officialTextRelayProfile, false},
+		{"hops", "unknown", false},
+	} {
+		policy, err := ParseEgressPolicy(ApprovedPresetPolicyVersion, tc.presets, "43.142.18.248/32")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := configuredRelayPolicy(policy, tc.profile); got != tc.allowed {
+			t.Errorf("deployment profile %q for %q: got %v", tc.profile, tc.presets, got)
+		}
+	}
+}
+
 func TestModelEgressGatewayConfigEnablesKnownPresetsOnly(t *testing.T) {
 	for _, preset := range []struct{ id, host, path string }{
 		{"k1kn", "api.k1kn.com", "/openai/v1/models"},
 		{"deepseek", "api.deepseek.com", "/models"},
 		{"openai", "api.openai.com", "/v1/models"},
+		{"gemini", "generativelanguage.googleapis.com", "/v1beta/models"},
 	} {
 		t.Run(preset.id, func(t *testing.T) {
 			clientTrust, serverTrust, _ := relayTestTrust(t)
@@ -455,7 +480,14 @@ func TestModelEgressGatewayConfigEnablesKnownPresetsOnly(t *testing.T) {
 					t.Error("wrong built-in vendor target")
 				}
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprint(w, `{"data":[{"id":"fixture-model"}]}`)
+				if preset.id == "gemini" {
+					if req.Header.Get("x-goog-api-key") != fixtureKey || req.Header.Get("Authorization") != "" {
+						t.Error("Gemini credentials did not use the native header")
+					}
+					fmt.Fprint(w, `{"models":[{"name":"models/gemini-2.5-fixture","supportedGenerationMethods":["generateContent"]}]}`)
+				} else {
+					fmt.Fprint(w, `{"data":[{"id":"fixture-model"}]}`)
+				}
 			}))
 			vendor.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 			vendor.StartTLS()

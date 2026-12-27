@@ -14,6 +14,41 @@ import (
 	"time"
 )
 
+func TestAppSessionBrokerHistoryAdmissionAndCoalescing(t *testing.T) {
+	b, now, p := brokerFixture(t)
+	b.history = make(map[string]deviceSessionSummary)
+	s := brokerCreate(t, b, p, "history", "node")
+	if b.Pending(s.NodeID) != "" {
+		t.Fatal("uncommitted reservation was presented to a node")
+	}
+	if _, ok, err := b.Claim(s.NodeID); err != nil || ok {
+		t.Fatal("uncommitted reservation was claimable")
+	}
+	first := b.history[s.ID]
+	b.byID[s.ID].historyAdmitted = true
+	c := brokerClaim(t, b, s)
+	if err := b.Ready(s.NodeID, s.ID, c.Lease); err != nil {
+		t.Fatal(err)
+	}
+	b.ackHistoryLocked(first)
+	latest := b.history[s.ID]
+	if latest.Revision != 3 || latest.Status != "READY" || latest.StartedAt == nil {
+		t.Fatal("an older write acknowledgement lost the newest snapshot")
+	}
+	*now = now.Add(time.Second)
+	b.RevokeNode(s.NodeID, "node_revoked")
+	revoked := b.history[s.ID]
+	if revoked.Status != "STOPPED" || revoked.Release != "pending" || revoked.StoppedAt == nil {
+		t.Fatal("revocation did not record the stop and pending release")
+	}
+	*now = now.Add(brokerLease + brokerCleanupGrace)
+	b.Sweep(nil, nil)
+	unknown := b.history[s.ID]
+	if unknown.Release != "unconfirmed" || unknown.ReleasedAt != nil || unknown.Revision <= latest.Revision {
+		t.Fatal("expired release was incorrectly confirmed")
+	}
+}
+
 func brokerFixture(t *testing.T) (*appSessionBroker, *time.Time, appSessionPrincipal) {
 	t.Helper()
 	b := newAppSessionBroker()

@@ -1,0 +1,11 @@
+/* AetherHub 2.0 shared brand tokens. Used by the console, the sign-in dialog and test/visual. */
+:root{
+  --ah-site:#0b0b0a;--ah-console:#121212;--ah-card:#191919;--ah-card-hi:#232323;--ah-field:#161616;
+  --ah-line:rgba(255,255,255,.09);--ah-line-hi:rgba(255,255,255,.18);
+  --ah-accent:#d0ff00;--ah-accent-press:#b4dd00;--ah-on-accent:#161a00;
+  --ah-text:#f5f5f5;--ah-muted:#a1a1aa;--ah-dim:#8b8b94;
+  --ah-online:#19d56e;--ah-warn:#ffc069;--ah-danger:#ff7b7b;
+  --ah-r-card:18px;--ah-r-control:12px;
+  --ah-font:Inter,'Segoe UI Variable Text','Segoe UI','PingFang SC','Microsoft YaHei UI','Noto Sans CJK SC',system-ui,sans-serif;
+  --ah-mono:'Cascadia Mono',ui-monospace,Consolas,'SF Mono',Menlo,monospace;
+}

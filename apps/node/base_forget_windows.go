@@ -21,7 +21,8 @@ func guiForgetLocal(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return forgetProfileCredential(ctx, filepath.Join(base, guiProfileDirectory), guiProfileDirectory)
+	profile := endpointDirectory(guiProfileDirectory)
+	return forgetProfileCredential(ctx, filepath.Join(base, profile), profile, desktopNode.resetIdentity)
 }
 
 func holdCredentialParents(dir string) (func(), error) {
@@ -82,11 +83,11 @@ func holdCredentialParents(dir string) (func(), error) {
 }
 
 func forgetBaseCredential(ctx context.Context, dir string) error {
-	return forgetProfileCredential(ctx, dir, "AetherHubNode")
+	return forgetProfileCredential(ctx, dir, "AetherHubNode", nil)
 }
 
-func forgetProfileCredential(ctx context.Context, dir, profile string) error {
-	if (profile != "AetherHubNode" && profile != guiProfileDirectory) || filepath.Base(dir) != profile || ctx.Err() != nil {
+func forgetProfileCredential(ctx context.Context, dir, profile string, onForgotten func()) (errResult error) {
+	if (profile != "AetherHubNode" && profile != endpointDirectory(guiProfileDirectory)) || filepath.Base(dir) != profile || ctx.Err() != nil {
 		return errCredential
 	}
 	release, err := holdCredentialParents(dir)
@@ -99,6 +100,11 @@ func forgetProfileCredential(ctx context.Context, dir, profile string) error {
 		return errBaseBusy
 	}
 	defer lock.Close()
+	defer func() {
+		if errResult == nil && onForgotten != nil {
+			onForgotten()
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

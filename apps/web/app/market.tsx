@@ -2,12 +2,12 @@
 
 import {ArrowDown, ArrowRight, AudioLines, AudioWaveform, Box, Bot, Braces, Clapperboard, Command, Cpu, ExternalLink, LayoutGrid, MessageCircle, Search, Sparkles, X} from 'lucide-react';
 import {FormEvent, useEffect, useRef, useState} from 'react';
-import {App, units, Recommendation} from './api-client';
+import {App, units, LegacyRecommendation} from './api-client';
 import {candidates,categoryName,categoryOf,isOwnGpuApp} from './catalog';
 
 export type MarketFilter = {query:string;category:string};
 
-export function Market({apps, loaded, problem, load, open, launchOwned, ownedAvailable, openChat, openNodes, ask, assistant, choose, filter, setFilter}: {apps:App[];loaded:boolean;problem:string;load:()=>void;open:(app:App)=>void;launchOwned:(app:App)=>void;ownedAvailable:boolean;openChat:()=>void;openNodes:()=>void;ask:(query:string)=>void;assistant:{busy:boolean;error:string;result:Recommendation|null};choose:(rec:Recommendation)=>void;filter:MarketFilter;setFilter:(value:MarketFilter)=>void}) {
+export function Market({apps, loaded, problem, load, open, launchOwned, ownedAvailable, openChat, openNodes, ask, assistant, choose, filter, setFilter}: {apps:App[];loaded:boolean;problem:string;load:()=>void;open:(app:App)=>void;launchOwned:(app:App)=>void;ownedAvailable:boolean;openChat:()=>void;openNodes:()=>void;ask:(query:string)=>void;assistant:{busy:boolean;error:string;result:LegacyRecommendation|null};choose:(rec:LegacyRecommendation)=>void;filter:MarketFilter;setFilter:(value:MarketFilter)=>void}) {
   const {query,category}=filter;
   const [askText,setAskText]=useState('');
   const search=useRef<HTMLInputElement>(null);

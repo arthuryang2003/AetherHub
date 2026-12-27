@@ -127,8 +127,15 @@ func OpenPGStore(ctx context.Context, dsn string) (*PGStore, error) {
 }
 
 func OpenPGStoreMode(ctx context.Context, dsn, mode string) (*PGStore, error) {
-	if mode != "demo" && mode != "private" {
+	if mode != modeDemo && mode != modePrivate && mode != authModeEmailCookie {
 		return nil, errors.New("invalid PostgreSQL core namespace")
+	}
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, errors.New("invalid PostgreSQL core configuration")
+	}
+	if (mode == authModeEmailCookie) != (config.Database == emailDatabaseName) {
+		return nil, errors.New("email-cookie and legacy modes require separate databases")
 	}
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -145,10 +152,32 @@ func OpenPGStoreMode(ctx context.Context, dsn, mode string) (*PGStore, error) {
 		return nil, err
 	}
 	defer conn.Close()
+	var database string
+	if err := conn.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil {
+		return nil, err
+	}
+	if (mode == authModeEmailCookie) != (database == emailDatabaseName) {
+		return nil, errors.New("email-cookie and legacy modes require separate databases")
+	}
 	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock(426848095)`); err != nil {
 		return nil, err
 	}
 	defer conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock(426848095)`)
+	if mode == authModeEmailCookie {
+		var exists bool
+		if err := conn.QueryRowContext(ctx, "SELECT to_regclass('core_namespaces') IS NOT NULL").Scan(&exists); err != nil {
+			return nil, err
+		}
+		if exists {
+			var legacy bool
+			if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT FROM core_namespaces WHERE namespace <> $1)", mode).Scan(&legacy); err != nil {
+				return nil, err
+			}
+			if legacy {
+				return nil, errors.New("email-cookie cannot initialize a database containing legacy state")
+			}
+		}
+	}
 	if _, err := provider.Up(ctx); err != nil {
 		return nil, err
 	}
@@ -191,8 +220,12 @@ func (s *PGStore) initialize(ctx context.Context) error {
 func (s *PGStore) Close() { s.pool.Close() }
 
 func (s *PGStore) Read(ctx context.Context, f func(*State) error) error {
+	return s.readState(ctx, true, f)
+}
+
+func (s *PGStore) readState(ctx context.Context, withLedger bool, f func(*State) error) error {
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		state, err := s.load(ctx, tx)
+		state, err := s.loadState(ctx, tx, withLedger)
 		if err != nil {
 			return err
 		}
@@ -202,33 +235,41 @@ func (s *PGStore) Read(ctx context.Context, f func(*State) error) error {
 
 func (s *PGStore) Update(ctx context.Context, f func(*State) error) error {
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		var namespace string
-		if err := tx.QueryRow(ctx, `SELECT namespace FROM core_namespaces WHERE namespace = $1 FOR UPDATE`, s.namespace).Scan(&namespace); err != nil {
-			return err
-		}
-		// READ COMMITTED takes a fresh snapshot after a previous writer drops the lock.
-		state, err := s.load(ctx, tx)
-		if err != nil {
-			return err
-		}
-		// Keep a deep, independent before-image so callbacks may freely mutate nested
-		// run details, log slices, and ledger values. It never goes into PostgreSQL.
-		raw, err := json.Marshal(state)
-		if err != nil {
-			return err
-		}
-		before := NewState()
-		if err := json.Unmarshal(raw, before); err != nil {
-			return err
-		}
-		if err := f(state); err != nil {
-			return err
-		}
-		return s.persist(ctx, tx, before, state)
+		return s.updateTx(ctx, tx, f)
 	})
 }
 
+func (s *PGStore) updateTx(ctx context.Context, tx pgx.Tx, f func(*State) error) error {
+	var namespace string
+	if err := tx.QueryRow(ctx, "SELECT namespace FROM core_namespaces WHERE namespace = $1 FOR UPDATE", s.namespace).Scan(&namespace); err != nil {
+		return err
+	}
+	// READ COMMITTED takes a fresh snapshot after a previous writer drops the lock.
+	state, err := s.load(ctx, tx)
+	if err != nil {
+		return err
+	}
+	// Keep a deep, independent before-image so callbacks may freely mutate nested
+	// run details, log slices, and ledger values. It never goes into PostgreSQL.
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	before := NewState()
+	if err := json.Unmarshal(raw, before); err != nil {
+		return err
+	}
+	if err := f(state); err != nil {
+		return err
+	}
+	return s.persist(ctx, tx, before, state)
+}
+
 func (s *PGStore) load(ctx context.Context, tx pgx.Tx) (*State, error) {
+	return s.loadState(ctx, tx, true)
+}
+
+func (s *PGStore) loadState(ctx context.Context, tx pgx.Tx, withLedger bool) (*State, error) {
 	state := NewState()
 	queries := []struct {
 		query string
@@ -318,6 +359,14 @@ func (s *PGStore) load(ctx context.Context, tx pgx.Tx) (*State, error) {
 		}},
 		{`SELECT device_tag,details FROM core_node_pairings WHERE namespace=$1`, stateMapScan(state.NodePairings)},
 		{`SELECT id,details FROM core_nodes WHERE namespace=$1`, stateMapScan(state.Nodes)},
+		{`SELECT account_id,node_id FROM core_chat_primary_devices WHERE namespace=$1`, func(row pgx.Rows) error {
+			var accountID, nodeID string
+			if err := row.Scan(&accountID, &nodeID); err != nil {
+				return err
+			}
+			state.ChatPrimaryDevices[accountID] = nodeID
+			return nil
+		}},
 		{`SELECT id,details FROM core_node_tasks WHERE namespace=$1`, stateMapScan(state.NodeTasks)},
 		{`SELECT username, details FROM core_registered_accounts WHERE namespace=$1`, func(row pgx.Rows) error {
 			var k string
@@ -373,23 +422,28 @@ func (s *PGStore) load(ctx context.Context, tx pgx.Tx) (*State, error) {
 			job.ID, state.LiveTrial = id, &job
 			return nil
 		}},
-		{`SELECT tenant_id, run_id, kind, amount, occurred_at, submicro_ns, details FROM core_ledger_entries WHERE namespace = $1 ORDER BY sequence`, func(row pgx.Rows) error {
+	}
+	if withLedger {
+		queries = append(queries, struct {
+			query string
+			scan  func(pgx.Rows) error
+		}{`SELECT tenant_id, run_id, kind, amount, COALESCE(amount_minor,0), occurred_at, submicro_ns, details FROM core_ledger_entries WHERE namespace = $1 ORDER BY sequence`, func(row pgx.Rows) error {
 			var tenant, runID, kind string
-			var amount int64
+			var amount, minor int64
 			var at time.Time
 			var submicroNS int16
 			var details []byte
-			if err := row.Scan(&tenant, &runID, &kind, &amount, &at, &submicroNS, &details); err != nil {
+			if err := row.Scan(&tenant, &runID, &kind, &amount, &minor, &at, &submicroNS, &details); err != nil {
 				return err
 			}
 			var v Ledger
 			if err := json.Unmarshal(details, &v); err != nil {
 				return err
 			}
-			v.Tenant, v.RunID, v.Type, v.Amount, v.At = tenant, runID, kind, amount, at.UTC().Add(time.Duration(submicroNS))
+			v.Tenant, v.RunID, v.Type, v.Amount, v.Minor, v.At = tenant, runID, kind, amount, minor, at.UTC().Add(time.Duration(submicroNS))
 			state.Ledger = append(state.Ledger, v)
 			return nil
-		}},
+		}})
 	}
 	for _, q := range queries {
 		rows, err := tx.Query(ctx, q.query, s.namespace)
@@ -536,6 +590,13 @@ func (s *PGStore) persist(ctx context.Context, tx pgx.Tx, before, after *State) 
 	}); e != nil {
 		return e
 	}
+	if e := persistMap(before.ChatPrimaryDevices, after.ChatPrimaryDevices,
+		remove(`DELETE FROM core_chat_primary_devices WHERE namespace=$1 AND account_id=$2`), func(accountID, nodeID string) error {
+			return exec(`INSERT INTO core_chat_primary_devices(namespace,account_id,node_id) VALUES($1,$2,$3)
+				ON CONFLICT(namespace,account_id) DO UPDATE SET node_id=EXCLUDED.node_id`, accountID, nodeID)
+		}); e != nil {
+		return e
+	}
 	if e := persistMap(before.NodeTasks, after.NodeTasks, remove(`DELETE FROM core_node_tasks WHERE namespace=$1 AND id=$2`), func(k string, v nodeTask) error {
 		if k != v.ID {
 			return errors.New("invalid node task identity")
@@ -560,7 +621,9 @@ func (s *PGStore) persist(ctx context.Context, tx pgx.Tx, before, after *State) 
 		if k != v.Username {
 			return errors.New("registered account key mismatch")
 		}
-		if old, ok := before.Registered[k]; ok && (old.Tenant != v.Tenant || old.PasswordHash != v.PasswordHash || old.SelfRegistered != v.SelfRegistered || !old.CreatedAt.Equal(v.CreatedAt) || (!old.RevokedAt.IsZero() && !old.RevokedAt.Equal(v.RevokedAt))) {
+		if old, ok := before.Registered[k]; ok && (old.Tenant != v.Tenant || old.PasswordHash != v.PasswordHash ||
+			old.SelfRegistered != v.SelfRegistered || old.EmailInviteAccepted != v.EmailInviteAccepted ||
+			!old.CreatedAt.Equal(v.CreatedAt) || (!old.RevokedAt.IsZero() && !old.RevokedAt.Equal(v.RevokedAt))) {
 			return errors.New("registered account identity or revocation is immutable")
 		}
 		b, err := json.Marshal(v)
@@ -658,16 +721,18 @@ func (s *PGStore) persist(ctx context.Context, tx pgx.Tx, before, after *State) 
 		return err
 	}
 	for _, v := range after.Ledger[len(before.Ledger):] {
-		details, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		// PostgreSQL stores timestamps to microsecond precision. Keep the exact audit timestamp.
-		if err := exec(`INSERT INTO core_ledger_entries (namespace, tenant_id, run_id, kind, amount, occurred_at, submicro_ns, details)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb - ARRAY['tenant_id','run_id','type','amount_cents','at'])`, v.Tenant, v.RunID, v.Type,
-			v.Amount, v.At.Truncate(time.Microsecond), int16(v.At.Nanosecond()%1000), details); err != nil {
+		if err := s.appendLedger(ctx, tx, v); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *PGStore) appendLedger(ctx context.Context, tx pgx.Tx, v Ledger) error {
+	// PostgreSQL stores timestamps to microsecond precision. Keep the exact audit timestamp.
+	_, err := tx.Exec(ctx, `INSERT INTO core_ledger_entries
+		(namespace,tenant_id,run_id,kind,amount,amount_minor,occurred_at,submicro_ns,details)
+		VALUES ($1,$2,$3,$4,$5,NULLIF($6::bigint,0),$7,$8,'{}'::jsonb)`,
+		s.namespace, v.Tenant, v.RunID, v.Type, v.Amount, v.Minor, v.At.Truncate(time.Microsecond), int16(v.At.Nanosecond()%1000))
+	return err
 }

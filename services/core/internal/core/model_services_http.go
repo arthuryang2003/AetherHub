@@ -28,6 +28,7 @@ const (
 	maxModelsPerService      = 32
 	maxModelRevision         = (1 << 53) - 1 // exact in browsers and stores
 	modelSystemHTTPS         = "system-https-v1"
+	modelPublicIngressIP     = "43.142.18.248" // deployment policy must deny this sensitive platform address
 )
 
 type modelServiceNetwork interface {
@@ -40,24 +41,36 @@ type modelServiceOutbound interface {
 }
 
 type modelServicesConfig struct {
-	cipher        *ModelServiceCipher
-	platformOwner string
-	egress        *providernet.EgressPolicy
-	network       modelServiceNetwork   // nil is sealed; metadata only
-	inference     modelInferenceNetwork // independently default-off personal BYOK
+	cipher             *ModelServiceCipher
+	platformOwner      string
+	egress             *providernet.EgressPolicy
+	network            modelServiceNetwork   // nil is sealed; metadata only
+	inference          modelInferenceNetwork // independently default-off personal BYOK
+	platformBilling    bool
+	reviewTTL          time.Duration
+	acceptKey          func(string) bool // optional additional restriction for the isolated fixture
+	fixtureGeminiModel string            // set only by the isolated in-process fixture
 }
 
 func loadModelServicesConfig(accounts *accountSet, public bool) (*modelServicesConfig, error) {
 	enabled := os.Getenv("CORE_MODEL_SERVICES_ENABLED")
 	transport := os.Getenv("CORE_MODEL_SERVICES_TRANSPORT_ENABLED")
 	inference := os.Getenv("CORE_MODEL_SERVICES_INFERENCE_ENABLED")
-	for _, flag := range []string{enabled, transport, inference} {
+	platform := os.Getenv("CORE_PLATFORM_MODEL_BILLING_ENABLED")
+	for _, flag := range []string{enabled, transport, inference, platform} {
 		if flag != "" && flag != "0" && flag != "1" {
 			return nil, errors.New("model service flags must be 0 or 1")
 		}
 	}
 	activeOutbound := transport == "1" || inference == "1"
 	mode := os.Getenv("CORE_MODEL_SERVICES_TRANSPORT_MODE")
+	reviewTTL, err := platformReviewTTL(os.Getenv("CORE_PLATFORM_MODEL_REVIEW_TTL"))
+	if err != nil {
+		return nil, err
+	}
+	if platform == "1" && (enabled != "1" || inference != "1" || reviewTTL == 0 || mode != "") {
+		return nil, errors.New("platform billing requires registry inference, approved relay transport and an explicit review TTL")
+	}
 	if mode != "" && (mode != modelSystemHTTPS || !activeOutbound) {
 		return nil, errors.New("invalid model service transport mode")
 	}
@@ -77,9 +90,12 @@ func loadModelServicesConfig(accounts *accountSet, public bool) (*modelServicesC
 		return nil, nil
 	}
 	if accounts == nil || !public {
-		return nil, errors.New("model services require verified public bearer accounts")
+		return nil, errors.New("model services require verified public accounts")
 	}
 	owner := os.Getenv("CORE_MODEL_SERVICES_PLATFORM_OWNER_USERNAME")
+	if platform == "1" && owner == "" {
+		return nil, errors.New("platform billing requires a file-provisioned registry administrator")
+	}
 	if mode == modelSystemHTTPS {
 		if owner != "" {
 			return nil, errors.New("system HTTPS is limited to personal model services")
@@ -100,12 +116,12 @@ func loadModelServicesConfig(accounts *accountSet, public bool) (*modelServicesC
 	if err != nil {
 		return nil, err
 	}
-	cfg := &modelServicesConfig{cipher: cipher, platformOwner: owner, egress: egress}
+	cfg := &modelServicesConfig{cipher: cipher, platformOwner: owner, egress: egress, platformBilling: platform == "1", reviewTTL: reviewTTL}
 	if activeOutbound {
 		var client modelServiceOutbound
 		var err error
 		if mode == modelSystemHTTPS {
-			client, err = providernet.NewApprovedSystemHTTPS(egress, netip.MustParseAddr("43.142.18.248"))
+			client, err = providernet.NewApprovedSystemHTTPS(egress, netip.MustParseAddr(modelPublicIngressIP))
 		} else {
 			client, err = providernet.LoadCoreModelRelay(egress)
 		}
@@ -146,10 +162,12 @@ type modelServiceProjection struct {
 }
 
 type modelProjection struct {
-	ID      string `json:"id"`
-	Model   string `json:"model"`
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
+	ID      string             `json:"id"`
+	Model   string             `json:"model"`
+	Name    string             `json:"name"`
+	Enabled bool               `json:"enabled"`
+	Pricing *modelPricing      `json:"pricing,omitempty"`
+	Quota   *modelBillingQuota `json:"quota,omitempty"`
 }
 
 type modelServiceReference struct {
@@ -165,18 +183,21 @@ type modelServiceChoice struct {
 func modelServicePublic(rec ModelServiceRecord) modelServiceProjection {
 	out := modelServiceProjection{ID: rec.ID, Name: rec.Name, ProviderKind: rec.ProviderKind, BaseURL: rec.BaseURL, Scope: rec.Scope.Kind, CredentialConfigured: rec.Credential.Configured(), Revision: rec.Revision, Models: []modelProjection{}, Enabled: rec.Enabled}
 	for _, m := range rec.Models {
-		out.Models = append(out.Models, modelProjection{m.ID, m.Model, m.Name, m.Enabled})
+		out.Models = append(out.Models, modelProjection{ID: m.ID, Model: m.Model, Name: m.Name, Enabled: m.Enabled})
 	}
 	sort.Slice(out.Models, func(i, j int) bool { return out.Models[i].ID < out.Models[j].ID })
 	return out
 }
 
 func (a *API) mountModelServices(secured *gin.RouterGroup) {
-	secured.POST("/model-inference", modelServiceBrowserOnly, func(c *gin.Context) { a.modelInferenceSubmit(c, "", false) })
-	secured.GET("/model-inference/:key", modelServiceBrowserOnly, a.modelInferenceStatus)
+	secured.POST("/model-inference", a.modelServiceBrowserOnly, func(c *gin.Context) { a.modelInferenceSubmit(c, "", false) })
+	secured.POST("/model-inference/authorizations", a.modelServiceBrowserOnly, a.modelInferenceAuthorize)
+	secured.GET("/model-inference/:key", a.modelServiceBrowserOnly, a.modelInferenceStatus)
+	secured.GET("/platform/model-catalog", a.modelServiceBrowserOnly, a.platformModelCatalog)
+	secured.PUT("/platform/model-services/:id/models/:model_id/pricing", a.modelServiceBrowserOnly, a.platformModelPrice)
 	for _, entry := range []struct{ path, scope string }{{"/model-services", modelScopePersonal}, {"/platform/model-services", modelScopePlatform}} {
 		scope := entry.scope
-		g := secured.Group(entry.path, modelServiceBrowserOnly)
+		g := secured.Group(entry.path, a.modelServiceBrowserOnly)
 		g.GET("", func(c *gin.Context) { a.modelServicesList(c, scope) })
 		g.POST("", func(c *gin.Context) { a.modelServiceWrite(c, scope, true) })
 		g.PUT("/default", func(c *gin.Context) { a.modelServiceDefault(c, scope, false) })
@@ -194,8 +215,8 @@ func (a *API) mountModelServices(secured *gin.RouterGroup) {
 	}
 }
 
-func modelServiceBrowserOnly(c *gin.Context) {
-	if c.Request.URL.RawQuery != "" || len(c.Request.Header.Values("Node-Lease")) != 0 || len(c.Request.Header.Values("Cookie")) != 0 {
+func (a *API) modelServiceBrowserOnly(c *gin.Context) {
+	if c.Request.URL.RawQuery != "" || len(c.Request.Header.Values("Node-Lease")) != 0 || (!a.emailMode() && len(c.Request.Header.Values("Cookie")) != 0) {
 		respondError(c, problem(400, "invalid_model_service_request", "Only the verified browser session is accepted"))
 		return
 	}
@@ -203,7 +224,7 @@ func modelServiceBrowserOnly(c *gin.Context) {
 }
 
 func (a *API) modelServiceScope(c *gin.Context, s *State, kind string) (ModelServiceScope, error) {
-	if !a.PublicBearer || a.PrivateAccounts == nil {
+	if !a.publicAccounts() || a.PrivateAccounts == nil {
 		return ModelServiceScope{}, missing()
 	}
 	if err := a.checkStoredActor(c, s); err != nil {
@@ -231,7 +252,7 @@ func (m *modelServicesConfig) checkProviderOrigin(plan ModelServiceCredentialTar
 }
 
 func (a *API) modelServiceAvailable() bool {
-	return a.ModelServices != nil && a.ModelServices.cipher != nil && a.PublicBearer && a.PrivateAccounts != nil
+	return a.ModelServices != nil && a.ModelServices.cipher != nil && a.publicAccounts() && a.PrivateAccounts != nil
 }
 
 func (a *API) modelServiceRecord(c *gin.Context, s *State, kind string) (ModelServiceRecord, error) {
@@ -252,19 +273,23 @@ func (a *API) modelServiceRecord(c *gin.Context, s *State, kind string) (ModelSe
 
 func (a *API) modelServicesList(c *gin.Context, kind string) {
 	out := gin.H{"available": false, "transport_available": false, "inference_available": false, "platform_manage_available": false, "items": []modelServiceProjection{}}
-	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
+	err := a.readModelRegistry(c, kind, func(s *State, tx pgx.Tx) error {
 		scope, err := a.modelServiceScope(c, s, kind)
 		if err != nil || !a.modelServiceAvailable() {
 			return err
 		}
-		out["available"], out["transport_available"] = true, kind == modelScopePersonal && a.ModelServices.network != nil
+		out["available"], out["transport_available"] = true, a.ModelServices.network != nil && (kind == modelScopePersonal || a.platformInferenceAvailable())
 		out["inference_available"] = kind == modelScopePersonal && a.modelInferenceAvailable()
 		_, platformErr := a.modelServiceScope(c, s, modelScopePlatform)
 		out["platform_manage_available"] = platformErr == nil
 		list := []modelServiceProjection{}
 		for _, r := range s.ModelServices {
 			if r.Scope == scope {
-				list = append(list, modelServicePublic(r))
+				item, err := a.modelServiceWithPrices(c.Request.Context(), tx, r)
+				if err != nil {
+					return err
+				}
+				list = append(list, item)
 			}
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
@@ -274,20 +299,50 @@ func (a *API) modelServicesList(c *gin.Context, kind string) {
 		}
 		return nil
 	})
-	jsonOutput(c, 200, out, err)
+	jsonOutput(c, 200, out, modelInferenceSafeError(err))
 }
 
 func (a *API) modelServiceDetail(c *gin.Context, kind string) {
 	var out any
-	err := a.Engine.Store.Read(c.Request.Context(), func(s *State) error {
+	err := a.readModelRegistry(c, kind, func(s *State, tx pgx.Tx) error {
 		rec, err := a.modelServiceRecord(c, s, kind)
 		if err != nil {
 			return err
 		}
-		out = modelServicePublic(rec)
-		return nil
+		out, err = a.modelServiceWithPrices(c.Request.Context(), tx, rec)
+		return err
 	})
-	jsonOutput(c, 200, out, err)
+	jsonOutput(c, 200, out, modelInferenceSafeError(err))
+}
+
+func (a *API) readModelRegistry(c *gin.Context, kind string, read func(*State, pgx.Tx) error) error {
+	ctx := c.Request.Context()
+	if p := a.modelInferenceStore(); kind == modelScopePlatform && p != nil {
+		return p.modelDispatchTx(ctx, false, func(tx pgx.Tx, s *State) error { return read(s, tx) })
+	}
+	return a.Engine.Store.Read(ctx, func(s *State) error { return read(s, nil) })
+}
+
+func (a *API) modelServiceWithPrices(ctx context.Context, tx pgx.Tx, rec ModelServiceRecord) (modelServiceProjection, error) {
+	out := modelServicePublic(rec)
+	if tx == nil {
+		return out, nil
+	}
+	p := a.modelInferenceStore()
+	for i := range out.Models {
+		model := &out.Models[i]
+		price, target, remote, err := p.currentModelPrice(ctx, tx, rec.ID, model.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return out, err
+		}
+		if target.ProviderKind == rec.ProviderKind && remote == model.Model {
+			model.Pricing, model.Quota = &price.Pricing, &price.Quota
+		}
+	}
+	return out, nil
 }
 
 func modelMutationBody(c *gin.Context, allowed ...string) (map[string]json.RawMessage, bool) {
@@ -335,7 +390,7 @@ func modelAPIKey(s string) bool {
 
 func modelServiceEndpoint(kind, base string) (string, error) {
 	switch kind {
-	case "openai", "deepseek", "hops", "k1kn":
+	case "openai", "gemini", "deepseek", "hops", "k1kn":
 		if base != "" {
 			return "", modelServiceInvalid()
 		}
@@ -464,7 +519,8 @@ func (a *API) modelServiceWrite(c *gin.Context, kind string, create bool) {
 			rec.Revision++
 		}
 		if in["api_key"] != nil {
-			if strings.Contains(rec.Name, key) || strings.Contains(rec.BaseURL, key) {
+			if strings.Contains(rec.Name, key) || strings.Contains(rec.BaseURL, key) ||
+				(a.ModelServices.acceptKey != nil && !a.ModelServices.acceptKey(key)) {
 				return modelServiceInvalid()
 			}
 			credential, e := a.ModelServices.cipher.Seal(scope, rec.ID, rec.Revision, rec.CredentialTarget(), key)
@@ -624,6 +680,9 @@ func (a *API) modelServiceModel(c *gin.Context, kind, action string) {
 			clearModelDefault(s, rec.Scope, rec.ID, id)
 		} else {
 			if in["model"] != nil {
+				if !providernet.ValidTextModelID(rec.ProviderKind, remote) {
+					return modelServiceInvalid()
+				}
 				for priorID, prior := range rec.Models {
 					if priorID != id && prior.Model == remote {
 						return problem(409, "model_duplicate", "That model is already registered")
@@ -698,7 +757,7 @@ func (a *API) modelServiceProbe(c *gin.Context, kind string) {
 		if err != nil {
 			return err
 		}
-		if kind != modelScopePersonal || a.ModelServices.network == nil || !rec.Enabled || !rec.Credential.Configured() {
+		if (kind == modelScopePlatform && !a.platformInferenceAvailable()) || a.ModelServices.network == nil || !rec.Enabled || !rec.Credential.Configured() {
 			return problem(503, "model_transport_unavailable", "Provider connection checks are not available")
 		}
 		if !consent {

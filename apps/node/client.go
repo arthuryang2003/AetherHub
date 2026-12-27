@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,14 +10,15 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
+
+	"aetherhub/node/internal/nodeendpoint"
 )
 
 const (
-	origin          = "https://43.142.18.248:18443"
+	origin          = nodeendpoint.Origin
 	version         = "0.2.0"
-	verificationURI = origin + "/?node=pair"
-	wireLimit       = 72 << 10
+	verificationURI = nodeendpoint.VerificationURI
+	wireLimit       = nodeendpoint.NodeWireLimit
 )
 
 var (
@@ -34,17 +34,14 @@ var (
 	errClosed      = errors.New("service is unavailable or device authorization is closed")
 )
 
-type apiClient struct{ http *http.Client }
+type apiClient struct {
+	http     *http.Client
+	startErr error
+}
 
 func newAPI() *apiClient {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.DisableKeepAlives = true
-	t.DisableCompression = true
-	t.ForceAttemptHTTP2 = false
-	t.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
-	t.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
-	return &apiClient{&http.Client{Transport: t, Timeout: 8 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	client, err := nodeendpoint.NewClient()
+	return &apiClient{http: client, startErr: err}
 }
 
 func validAction(path string, credential bool) bool {
@@ -80,13 +77,16 @@ func gpuRoute(path string) bool {
 	return false
 }
 
-// Exact operation allowlist and numeric TLS authority. Callers cannot inject a
+// Exact operation allowlist and compiled TLS authority. Callers cannot inject a
 // URL, header, path segment, method, redirect, cookie or replayable body.
 func (c *apiClient) post(ctx context.Context, path, token string, in, out any) (int, error) {
 	return c.send(ctx, http.MethodPost, path, token, "", in, out)
 }
 
 func (c *apiClient) send(ctx context.Context, method, path, token, lease string, in, out any) (int, error) {
+	if c.startErr != nil {
+		return 0, c.startErr
+	}
 	taskScoped := strings.HasPrefix(path, "/api/node/task/") && path != "/api/node/task/claim"
 	gpuScoped := gpuRoute(path)
 	if token != "" && !nodeToken.MatchString(token) || (taskScoped || gpuScoped) != (lease != "") ||

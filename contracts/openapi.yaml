@@ -1,10 +1,13 @@
 openapi: 3.1.0
 info:
-  title: AetherHub Private Preview API
+  title: AetherHub API
   version: 0.2.0
-  description: Integer preview points are noncash and are not settlement currency. See integration.md for the internal runtime and iframe protocol.
+  description: AetherHub public and private API. Integer points are noncash. The 2.0 chat API relays titles and messages to the account's primary device.
 servers:
   - url: /api
+externalDocs:
+  description: AetherHub 2.0 request and response examples, errors, and next-batch integration contract
+  url: ./aetherhub-2.0-core.md
 security:
   - sessionCookie: []
   - publicBearer: []
@@ -20,16 +23,115 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [demo_accounts_enabled, auth_mode]
+                required: [demo_accounts_enabled, auth_mode, registration_available, public_registration_available, owned_gpu_available]
                 properties:
                   demo_accounts_enabled: {type: boolean}
-                  auth_mode: {type: string, enum: [cookie, public-bearer]}
+                  auth_mode: {type: string, enum: [cookie, public-bearer, email-cookie]}
                   registration_available: {type: boolean, default: false, description: Invitation registration is enabled.}
-                  public_registration_available: {type: boolean, default: false, description: Signup without an invite is enabled via the attested public gateway.}
+                  public_registration_available: {type: boolean, default: false, description: Signup switch. In email-cookie mode first verification requires a valid invitation when signup is open.}
+                  invite_required: {const: true, description: Present in email-cookie mode even when signup is closed. Existing email identities are exempt when signing in.}
                   owned_gpu_available: {type: boolean, default: false, description: Owned GPU application session routes are enabled; this does not attest a paired device or downloadable kit.}
+                if: {properties: {auth_mode: {const: email-cookie}}}
+                then: {required: [invite_required], properties: {registration_available: {const: false}}}
+              example: {auth_mode: email-cookie, demo_accounts_enabled: false, registration_available: false, public_registration_available: true, invite_required: true, owned_gpu_available: true}
+  /auth/email/start:
+    post:
+      operationId: startEmailAuth
+      x-aether-phase: P1
+      description: Email-cookie only. Requires exact Origin and attested ingress. Start accepts an email regardless of invitation status. When signup is closed, return a uniform accepted response and the same cooldown. Only existing identities are sent mail and delivery runs asynchronously.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+            example: {email: alex@example.test}
+      responses:
+        '202':
+          description: Challenge reserved. Unknown delivery retains the challenge and cooldown.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge_id, expires_in, resend_after, delivery]
+                properties:
+                  challenge_id: {type: string, pattern: '^ech_[0-9a-f]{48}$'}
+                  expires_in: {const: 600}
+                  resend_after: {const: 60}
+                  delivery: {enum: [accepted, unknown]}
+              example: {challenge_id: ech_0123456789abcdef0123456789abcdef0123456789abcdef, expires_in: 600, resend_after: 60, delivery: accepted}
+        '400': {description: invalid_email or invalid_json, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '403': {$ref: '#/components/responses/EmailForbidden'}
+        '429': {$ref: '#/components/responses/EmailRateLimited'}
+        '503': {$ref: '#/components/responses/EmailUnavailable'}
+  /auth/email/verify:
+    post:
+      operationId: verifyEmailAuth
+      x-aether-phase: P1
+      description: Same origin and ingress as start. Validate the email code before evaluating an invitation. Existing identities may sign in without an invitation and never consume one. First registration requires open signup and consumes one valid invitation, binds the identity, credits 30 points, and creates the session in the transaction that consumes the email challenge. Missing or invalid invitations leave the challenge available until expiry, subject to verification rate limits.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, challenge_id, code]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+                challenge_id: {type: string, pattern: '^ech_[0-9a-f]{48}$'}
+                code: {type: string, pattern: '^[0-9]{6}$', writeOnly: true}
+                invite_code: {type: string, writeOnly: true, description: A single-use invitation from the configured wallet owner. Required only for a new account.}
+            example: {challenge_id: ech_0123456789abcdef0123456789abcdef0123456789abcdef, email: alex@example.test, code: '012345', invite_code: inv_0123456789abcdef0123456789abcdef0123456789abcdef}
+      responses:
+        '200':
+          description: Established session with no credential in the JSON body.
+          headers:
+            Set-Cookie: {$ref: '#/components/headers/EmailCookie'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/EmailSession'}
+                  - type: object
+                    required: [new_account]
+                    properties:
+                      new_account: {type: boolean}
+              example: {tenant_id: tenant_example, display_name: Alex, balance_points: 30, available_points: 30, unit: points, demo: false, expires_at: '2027-01-02T08:00:00Z', new_account: true, precision: {unit: point_minor, scale: 100, balance_minor: 3000, available_minor: 3000, held_minor: 0}}
+        '400': {description: 'invalid_email, invalid_code, code_expired, invalid_json, invite_required or invalid_invite. The last two require a correct email code and allow retrying the same challenge.', content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}, example: {error: {code: invite_required, message: An invitation code is required to register}}}}}
+        '403': {$ref: '#/components/responses/EmailForbidden'}
+        '409': {description: challenge_used, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}, example: {error: {code: challenge_used, message: This code has already been used}}}}}
+        '429': {$ref: '#/components/responses/EmailRateLimited'}
+        '503': {$ref: '#/components/responses/EmailUnavailable'}
+  /session/refresh:
+    post:
+      operationId: refreshEmailSession
+      x-aether-phase: P1
+      description: Email-cookie only. Send an empty request with exact Origin. Extend the same credential seven days up to 30 days from sign-in and update active media authorization.
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Updated email-cookie session
+          headers:
+            Set-Cookie: {$ref: '#/components/headers/EmailCookie'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EmailSession'}
+              example: {tenant_id: tenant_example, display_name: Alex, balance_points: 30, available_points: 30, unit: points, demo: false, expires_at: '2027-01-03T08:00:00Z', precision: {unit: point_minor, scale: 100, balance_minor: 3000, available_minor: 3000, held_minor: 0}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/EmailForbidden'}
+        '503': {$ref: '#/components/responses/EmailUnavailable'}
   /register:
     post:
       operationId: registerAccount
+      x-aether-auth-modes: [public-bearer]
       description: Signup without an invite is allowed only when enabled and `invite_code` is entirely absent. Supplied invalid invites are never treated as absent. Internal gateway metadata is not a client input.
       security: []
       requestBody:
@@ -62,10 +164,20 @@ paths:
     get:
       operationId: getSession
       responses:
-        '200': {$ref: '#/components/responses/JSON'}
+        '200':
+          description: Email-cookie includes expires_at. Legacy session projections remain valid.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: '#/components/schemas/EmailSession'}
+                  - {$ref: '#/components/schemas/Session'}
+              example: {tenant_id: tenant_example, display_name: Alex, balance_points: 30, available_points: 30, unit: points, demo: false, expires_at: '2027-01-02T08:00:00Z', precision: {unit: point_minor, scale: 100, balance_minor: 3000, available_minor: 3000, held_minor: 0}}
         '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/EmailForbidden'}
     post:
       operationId: signIn
+      x-aether-auth-modes: [cookie, public-bearer]
       security: []
       requestBody:
         required: true
@@ -93,7 +205,8 @@ paths:
     delete:
       operationId: signOut
       responses:
-        '204': {description: Signed out}
+        '204': {description: Server session revoked and matching media authorization cleared. Email-cookie expires the cookie. Repeated sign-out is idempotent.}
+        '403': {$ref: '#/components/responses/EmailForbidden'}
   /apps:
     get:
       operationId: listApps
@@ -141,7 +254,8 @@ paths:
       - {name: id, in: path, required: true, schema: {type: string, const: livetalking}}
     get:
       operationId: listOwnedGpuSessions
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       responses:
         '200':
           description: Active and release-pending sessions for the authenticated account and tenant
@@ -155,7 +269,8 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     post:
       operationId: createOwnedGpuSession
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
       requestBody:
@@ -176,7 +291,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/AppSessionID'}]
     get:
       operationId: getOwnedGpuSession
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       responses:
         '200': {$ref: '#/components/responses/AppSession'}
         default: {$ref: '#/components/responses/Error'}
@@ -184,7 +300,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/AppSessionID'}]
     get:
       operationId: streamOwnedGpuSession
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       responses:
         '200':
           description: One attachment using initiating browser session; generation-scoped media/state JSON lines
@@ -196,7 +313,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/AppSessionID'}]
     post:
       operationId: speakOnOwnedGpuSession
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       requestBody:
         required: true
         content:
@@ -214,7 +332,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/AppSessionID'}]
     post:
       operationId: interruptOwnedGpuSession
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       requestBody: {$ref: '#/components/requestBodies/EmptyAppSessionControl'}
       responses:
         '200': {$ref: '#/components/responses/AppSession'}
@@ -223,10 +342,154 @@ paths:
     parameters: [{$ref: '#/components/parameters/AppSessionID'}]
     post:
       operationId: stopOwnedGpuSession
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       requestBody: {$ref: '#/components/requestBodies/EmptyAppSessionControl'}
       responses:
         '200': {$ref: '#/components/responses/AppSession'}
+        default: {$ref: '#/components/responses/Error'}
+  /node/device/start:
+    post:
+      operationId: startNodePairing
+      security: []
+      description: Exact Origin plus native transport. Rejects Cookie, Authorization, browser Fetch Metadata and Node-Lease.
+      parameters: [{$ref: '#/components/parameters/NodeOrigin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, platform, arch, version]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 40}
+                platform: {enum: [windows, linux]}
+                arch: {const: amd64}
+                version: {type: string}
+            example: {name: Studio PC, platform: windows, arch: amd64, version: '0.2.0'}
+      responses:
+        '201':
+          description: Temporary native pairing credentials and browser approval link.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [device_secret, user_code, verification_uri, expires_at, interval_seconds]
+                properties:
+                  device_secret: {type: string, pattern: '^ndev_[a-f0-9]{48}$'}
+                  user_code: {type: string, pattern: '^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$'}
+                  verification_uri: {type: string, format: uri}
+                  expires_at: {type: string, format: date-time}
+                  interval_seconds: {const: 5}
+        default: {$ref: '#/components/responses/Error'}
+  /node/device/poll:
+    post:
+      operationId: pollNodePairing
+      security: []
+      description: Exact Origin plus the native pairing secret in JSON. Rejects Cookie, Authorization, browser Fetch Metadata and Node-Lease.
+      parameters: [{$ref: '#/components/parameters/NodeOrigin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [device_secret], properties: {device_secret: {type: string, pattern: '^ndev_[a-f0-9]{48}$'}}}
+      responses:
+        '200':
+          description: One-time node credential only on approved status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {enum: [pending, approved, denied, expired]}
+                  node_id: {type: string}
+                  node_token: {type: string, pattern: '^nkey_[a-f0-9]{48}$'}
+                  expires_at: {type: string, format: date-time}
+                if: {properties: {status: {const: approved}}}
+                then: {required: [node_id, node_token, expires_at]}
+              example: {status: pending}
+        default: {$ref: '#/components/responses/Error'}
+  /node/heartbeat:
+    post:
+      operationId: reportNodeHeartbeat
+      security: [{nodeBearer: []}]
+      description: Native node credential and exact Origin. Rejects Cookie, browser Fetch Metadata and Node-Lease. In email-cookie mode an authenticated, online Windows amd64 node with an authorized account receives both chat fields when this heartbeat explicitly declares chat-history-v1. The fields are omitted when paused, without opt-in or in legacy auth modes. Revoked, expired and unauthorized credentials are rejected.
+      parameters: [{$ref: '#/components/parameters/NodeOrigin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, properties: {capabilities: {type: array, uniqueItems: true, items: {type: string, enum: [cpu-summary-v1, cpu-render-v1, cpu-sha256-v1, livetalking-cuda-v1, chat-history-v1]}}}}
+            example: {capabilities: [livetalking-cuda-v1, chat-history-v1]}
+      responses:
+        '200':
+          description: Device state and heartbeat interval.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [node_id, status, expires_at, heartbeat_interval_seconds]
+                properties:
+                  node_id: {type: string}
+                  status: {type: string}
+                  expires_at: {type: string, format: date-time}
+                  heartbeat_interval_seconds: {const: 15}
+                  account_id: {type: string, pattern: '^cha_[0-9a-f]{64}$', description: Stable account identifier derived from the tenant and owner authenticated by the device credential. Matches the identifier in chat poll commands and survives re-pairing under the same account.}
+                  chat_primary: {type: boolean, description: Whether the requesting device is currently the bound primary device for this account. Poll and result revalidate the binding independently.}
+                dependentRequired: {account_id: [chat_primary], chat_primary: [account_id]}
+        default: {$ref: '#/components/responses/Error'}
+  /node/chat/poll:
+    post:
+      operationId: pollChatHistory
+      security: [{nodeBearer: []}]
+      x-aether-auth-modes: [email-cookie]
+      description: Current primary Windows device only. Requires exact Origin and rejects Cookie, Sec-Fetch headers, query strings and Node-Lease. Commands are handed out at most once and expire.
+      parameters: [{$ref: '#/components/parameters/NodeOrigin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                wait_seconds: {type: integer, minimum: 0, maximum: 15, default: 15}
+            example: {wait_seconds: 15}
+      responses:
+        '200':
+          description: One restricted chat operation.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatHistoryCommand'}
+              example: {request_id: chreq_0123456789abcdef0123456789abcdef0123456789abcdef, account_id: cha_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef, assistant: gpt, operation: append, conversation_id: c_example, operation_id: op_append_1, expected_version: 1, messages: [{role: user, content: Example}], expires_at: '2026-12-26T08:01:20Z'}
+        '204': {description: No operation before the poll deadline.}
+        '409':
+          description: chat_poll_active
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/APIError'}
+        default: {$ref: '#/components/responses/Error'}
+  /node/chat/result:
+    post:
+      operationId: submitChatHistoryResult
+      security: [{nodeBearer: []}]
+      x-aether-auth-modes: [email-cookie]
+      description: Same transport as poll. The active device can return one result for a request it claimed. Max body 2 MiB.
+      parameters: [{$ref: '#/components/parameters/NodeOrigin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChatHistoryResult'}
+            example: {request_id: chreq_0123456789abcdef0123456789abcdef0123456789abcdef, error: {code: version_conflict}}
+      responses:
+        '204': {description: Accepted for forwarding to the originating browser.}
+        '404':
+          description: not_found or chat_request_gone
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/APIError'}
         default: {$ref: '#/components/responses/Error'}
   /node/session/claim:
     post:
@@ -329,7 +592,8 @@ paths:
   /model-services:
     get:
       operationId: listPersonalModelServices
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       responses:
         '200':
           description: Verified owner's safe model service registry and independent transport/inference capabilities
@@ -339,8 +603,9 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     post:
       operationId: createPersonalModelService
-      security: [{publicBearer: []}]
-      requestBody:
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      requestBody: &modelServiceCreate
         required: true
         content:
           application/json:
@@ -361,14 +626,16 @@ paths:
     parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
     get:
       operationId: getPersonalModelService
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       responses:
         '200': {$ref: '#/components/responses/ModelService'}
         default: {$ref: '#/components/responses/Error'}
     patch:
       operationId: updatePersonalModelService
-      security: [{publicBearer: []}]
-      requestBody:
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      requestBody: &modelServiceUpdate
         required: true
         content:
           application/json:
@@ -389,7 +656,8 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: deletePersonalModelService
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       parameters: [{$ref: '#/components/parameters/ModelServiceIfMatch'}]
       responses:
         '204': {description: Service removed from the scoped registry}
@@ -398,7 +666,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
     post:
       operationId: checkPersonalModelServiceConnection
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       description: Explicit bounded metadata check, never inference or automatically saving upstream model IDs. Disabled in the first release.
       requestBody: {$ref: '#/components/requestBodies/ModelServiceMetadataProbe'}
       responses:
@@ -408,7 +677,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
     post:
       operationId: refreshPersonalModelServiceMetadata
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       requestBody: {$ref: '#/components/requestBodies/ModelServiceMetadataProbe'}
       responses:
         '200': {$ref: '#/components/responses/ModelServiceConnection'}
@@ -417,7 +687,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
     post:
       operationId: testPersonalModelServiceInference
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       description: Explicit personal BYOK text test. The upstream may charge the user; AetherHub wallet points remain zero. No automatic retries.
       requestBody:
         required: true
@@ -444,7 +715,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
     get:
       operationId: listPersonalModelServiceUsage
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       description: Latest confirmed provider-reported usage, not verified financial charges. No prompt or response text.
       responses:
         '200':
@@ -460,8 +732,9 @@ paths:
   /model-inference:
     post:
       operationId: generatePersonalModelText
-      security: [{publicBearer: []}]
-      description: Synchronous personal BYOK text. No automatic selection, replay, legacy fallback, app or GPU action, persistent conversation or wallet charge. On unknown outcome check the same attempt without a new POST.
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      description: Explicit personal or platform text inference for chat and app drafting. Only platform attempts use the wallet. Paid Gemini requires a reviewed model with thinking disabled and checks the combined candidate and thinking output against the request cap. Inspect the original key after an unknown outcome or disconnect.
       requestBody:
         required: true
         content:
@@ -469,46 +742,93 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [purpose, model_service, consent, idempotency_key, messages]
+              required: [purpose, model_service, idempotency_key, messages]
+              allOf:
+                - if:
+                    properties: {model_service: {properties: {scope: {const: platform}}}}
+                  then:
+                    required: [authorization, conversation_id, consent]
+                    properties: {authorization: {required: [price_version]}}
+                  else:
+                    properties: {authorization: {not: {required: [price_version]}}}
+                - if: {required: [authorization]}
+                  then: {required: [conversation_id]}
+                  else: {required: [consent]}
               properties:
                 purpose: {type: string, enum: [chat, copy, livetalking_text]}
-                model_service:
-                  type: object
-                  additionalProperties: false
-                  required: [scope, service_id, model_id, revision]
-                  properties:
-                    scope: {type: string, const: personal}
-                    service_id: {type: string, pattern: '^ms_[a-f0-9]{48}$'}
-                    model_id: {type: string, pattern: '^mm_[a-f0-9]{48}$'}
-                    revision: {type: integer, minimum: 1, maximum: 9007199254740991}
+                model_service: {$ref: '#/components/schemas/ModelInferenceReference'}
+                conversation_id: {$ref: '#/components/schemas/ModelConversationID'}
+                authorization: {$ref: '#/components/schemas/ModelAuthorizationReference'}
                 consent: {type: boolean, const: true}
                 idempotency_key: {$ref: '#/components/schemas/ModelDispatchID'}
                 messages:
                   type: array
                   minItems: 1
                   maxItems: 9
-                  description: Single user turn except Chat. Chat alternates user/assistant, starts and ends user. At most 12000 UTF-8 bytes in total.
+                  description: Chat alternates user and assistant and starts and ends with user. Chat allows at most 24576 UTF-8 bytes per turn and 61440 in total. Other purposes take one user turn of at most 4000 bytes.
                   items:
                     type: object
                     additionalProperties: false
                     required: [role, content]
                     properties:
                       role: {type: string, enum: [user, assistant]}
-                      content: {type: string, minLength: 1, maxLength: 4000, description: At most 4000 UTF-8 bytes.}
+                      content: {type: string, minLength: 1, maxLength: 24576}
       responses:
         '200': {$ref: '#/components/responses/ModelInferenceOutput'}
+        '403': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
         '429': {$ref: '#/components/responses/Error'}
         '502': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /model-inference/authorizations:
+    post:
+      operationId: authorizeModelInference
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      description: Bind consent to the live session, conversation, source, revision, model, price version and per-request limit without calling a provider or freezing points. Unsupported paid Gemini models return 503 platform_model_unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [conversation_id, model_service, consent, max_charge_minor]
+              properties:
+                conversation_id: {$ref: '#/components/schemas/ModelConversationID'}
+                model_service: {$ref: '#/components/schemas/ModelInferenceReference'}
+                consent: {const: true}
+                price_version: {$ref: '#/components/schemas/ModelPriceVersion'}
+                max_charge_minor: {type: integer, minimum: 0, maximum: 1000000000}
+              if:
+                properties: {model_service: {properties: {scope: {const: platform}}}}
+              then:
+                required: [price_version]
+                properties: {max_charge_minor: {minimum: 1}}
+              else:
+                not: {required: [price_version]}
+                properties: {max_charge_minor: {const: 0}}
+      responses:
+        '201':
+          description: Authorization for additional turns of the same reviewed selection while the session is valid
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, expires_at]
+                properties:
+                  id: {type: string, pattern: '^ma_[a-f0-9]{48}$'}
+                  expires_at: {type: string, format: date-time}
         default: {$ref: '#/components/responses/Error'}
   /model-inference/{key}:
     parameters:
       - {name: key, in: path, required: true, schema: {$ref: '#/components/schemas/ModelDispatchID'}}
     get:
       operationId: getPersonalModelAttemptStatus
-      security: [{publicBearer: []}]
-      description: Read-only same-account same-tenant reconciliation; no provider call and no completion text is stored or replayed.
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      description: Read-only same-account same-tenant reconciliation. A verified in-budget platform receipt can settle after the original connection closes. This endpoint makes no provider call and does not return completion text.
       responses:
         '200':
           description: Receipt availability; unknown is never proof of no upstream fees
@@ -516,17 +836,22 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, wallet_points_charged]
+                required: [status]
+                oneOf:
+                  - {required: [wallet_points_charged]}
+                  - {required: [billing]}
                 properties:
                   status: {type: string, enum: [pending, confirmed, unknown]}
                   usage: {$ref: '#/components/schemas/ModelProviderUsage'}
                   wallet_points_charged: {type: integer, const: 0}
+                  billing: {$ref: '#/components/schemas/ModelBilling'}
         '404': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /platform/model-services:
     get:
       operationId: listPlatformModelServices
-      security: [{publicBearer: []}]
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
       description: Independently scoped file-owner-only sibling registry. See model-services.md for mirrored routes, models, defaults, and usage.
       responses:
         '200':
@@ -534,6 +859,134 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ModelServiceList'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createPlatformModelService
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      description: File administrator only. The server encrypts the write-only credential.
+      requestBody: *modelServiceCreate
+      responses:
+        '201': {$ref: '#/components/responses/ModelService'}
+        default: {$ref: '#/components/responses/Error'}
+  /platform/model-services/{id}:
+    parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
+    get:
+      operationId: getPlatformModelService
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      description: Administrator registry projection with current price and quotas for configured models.
+      responses:
+        '200': {$ref: '#/components/responses/ModelService'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updatePlatformModelService
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      requestBody: *modelServiceUpdate
+      responses:
+        '200': {$ref: '#/components/responses/ModelService'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deletePlatformModelService
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      parameters: [{$ref: '#/components/parameters/ModelServiceIfMatch'}]
+      responses:
+        '204': {description: Service removed from the registry. Existing billing snapshots are preserved.}
+        default: {$ref: '#/components/responses/Error'}
+  /platform/model-services/{id}/models:
+    parameters: [{$ref: '#/components/parameters/ModelServiceID'}]
+    post:
+      operationId: registerPlatformModel
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      description: Register a text model identifier. A separate pricing update is required for catalog availability.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, model, name]
+              properties:
+                revision: {$ref: '#/components/schemas/ModelPriceVersion'}
+                model: {type: string, minLength: 1, maxLength: 128}
+                name: {type: string, minLength: 1, maxLength: 80}
+                enabled: {type: boolean, default: true}
+      responses:
+        '201': {$ref: '#/components/responses/ModelService'}
+        default: {$ref: '#/components/responses/Error'}
+  /platform/model-services/{id}/models/{model_id}/pricing:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, pattern: '^ms_[a-f0-9]{48}$'}}
+      - {name: model_id, in: path, required: true, schema: {type: string, pattern: '^mm_[a-f0-9]{48}$'}}
+    put:
+      operationId: setPlatformModelPricing
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      description: Administrator only. Append an immutable price version and increment the registry service revision atomically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, input_minor_per_1k, output_minor_per_1k, daily_request_limit, daily_budget_minor]
+              properties:
+                revision: {$ref: '#/components/schemas/ModelPriceVersion'}
+                input_minor_per_1k: {type: integer, minimum: 0, maximum: 10000000}
+                output_minor_per_1k: {type: integer, minimum: 0, maximum: 10000000}
+                daily_request_limit: {type: integer, minimum: 1, maximum: 10000}
+                daily_budget_minor: {type: integer, minimum: 1, maximum: 1000000000}
+              anyOf:
+                - {properties: {input_minor_per_1k: {minimum: 1}}}
+                - {properties: {output_minor_per_1k: {minimum: 1}}}
+      responses:
+        '200':
+          description: Updated revision, current pricing and UTC quotas
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, pricing, quota]
+                properties:
+                  revision: {$ref: '#/components/schemas/ModelPriceVersion'}
+                  pricing: {$ref: '#/components/schemas/ModelPricing'}
+                  quota: {$ref: '#/components/schemas/ModelQuota'}
+        default: {$ref: '#/components/responses/Error'}
+  /platform/model-catalog:
+    get:
+      operationId: listPlatformModelCatalog
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [email-cookie, public-bearer]
+      description: Read-only for signed-in users. Closed or empty catalog returns available false and an empty list.
+      responses:
+        '200':
+          description: Enabled, configured and priced platform models
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [available, items]
+                properties:
+                  available: {type: boolean}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [scope, service_id, model_id, revision, provider_kind, name, pricing, quota]
+                      properties:
+                        scope: {const: platform}
+                        service_id: {type: string, pattern: '^ms_[a-f0-9]{48}$'}
+                        model_id: {type: string, pattern: '^mm_[a-f0-9]{48}$'}
+                        revision: {$ref: '#/components/schemas/ModelPriceVersion'}
+                        provider_kind: {$ref: '#/components/schemas/ModelServiceKind'}
+                        name: {type: string}
+                        pricing: {$ref: '#/components/schemas/ModelPricing'}
+                        quota: {$ref: '#/components/schemas/ModelQuota'}
         default: {$ref: '#/components/responses/Error'}
   /instances:
     get:
@@ -667,17 +1120,24 @@ paths:
   /runs:
     get:
       operationId: listRuns
+      x-aether-phase: P2
+      description: Tenant-scoped. Email-cookie returns summaries sorted by updated_at descending and id ascending, with next_cursor set to null when there are no further runs. The cursor carries the previous boundary and is bound to the account. This is a live list; refresh from the first page to see tasks updated after that page. Legacy modes retain the unpaginated list projection.
+      parameters: [{$ref: '#/components/parameters/PageLimit'}, {$ref: '#/components/parameters/PageCursor'}]
       responses:
         '200':
-          description: Tenant's runs
+          description: Paginated summary or legacy runs
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  items: {type: array, items: {$ref: '#/components/schemas/Run'}}
+                anyOf:
+                  - {$ref: '#/components/schemas/RunPage'}
+                  - {type: object, required: [items], not: {required: [next_cursor]}, properties: {items: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
+              example: {items: [{id: run_example, app_id: copywriter, status: SUCCEEDED, budget_points: 0, spent_points: 0, updated_at: '2027-01-02T01:00:00Z'}], next_cursor: null}
+        '400': {$ref: '#/components/responses/InvalidPage'}
+        '401': {$ref: '#/components/responses/Error'}
     post:
       operationId: createRun
+      description: Copy mode for copywriter, csv-insights and knowledge-digest uses zero points without a hold. A valid positive legacy budget is accepted and the new run reports an effective budget of zero. Previously admitted runs keep their original budget and spent snapshots and release unused historical holds at settlement. After a lost response in email-cookie mode, retrieve the original run using GET /runs/by-idempotency-key.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string}}
       requestBody:
@@ -691,45 +1151,77 @@ paths:
                 instance_id: {type: string}
                 budget_points: {type: integer, minimum: 0, maximum: 10000}
                 consent: {type: boolean, description: Explicit consent to process speech text and play live media in local-workstation trial.}
-                budget_cents: {type: integer, minimum: 3, maximum: 10000, deprecated: true, description: Legacy numeric alias for noncash points}
+                budget_cents: {type: integer, minimum: 0, maximum: 10000, deprecated: true, description: Legacy numeric alias for whole noncash points}
                 permissions: {type: array, items: {type: string}, uniqueItems: true}
                 mode:
                   anyOf:
                     - {$ref: '#/components/schemas/Mode'}
                     - {const: live-trial}
-              if:
-                properties:
-                  mode: {const: live-trial}
-              then:
-                required: [budget_points, consent]
-                not: {required: [budget_cents]}
-                properties:
-                  budget_points: {const: 0}
-                  consent: {const: true}
-                  permissions: {const: [media]}
-              else:
-                anyOf:
-                  - required: [budget_points]
-                  - required: [budget_cents]
-                properties:
-                  budget_points: {minimum: 3}
+              allOf:
+                - if: {properties: {mode: {const: live-trial}}}
+                  then:
+                    required: [budget_points, consent]
+                    not: {required: [budget_cents]}
+                    properties:
+                      budget_points: {const: 0}
+                      consent: {const: true}
+                      permissions: {const: [media]}
+                - if: {properties: {mode: {not: {enum: [copy, live-trial]}}}}
+                  then:
+                    anyOf:
+                      - {required: [budget_points], properties: {budget_points: {minimum: 3}}}
+                      - {required: [budget_cents], properties: {budget_cents: {minimum: 3}}}
+            example: {instance_id: ins_example, budget_points: 0, permissions: [], mode: copy}
       responses:
         '2XX':
-          description: Ordinary task snapshot or distinct zero-point local trial snapshot.
+          description: Ordinary task snapshot or distinct zero-point local trial snapshot. Creation returns 201 and a matching idempotent replay returns 200.
           content:
             application/json:
               schema:
                 oneOf:
                   - {$ref: '#/components/schemas/Run'}
                   - {$ref: '#/components/schemas/LiveTrial'}
-        '503': {description: Mode unavailable. Disabled live-trial returns first_party_live_trial_unavailable before creating any task slot or hold.}
+        '400': {description: 'invalid_run, invalid_permissions, invalid_workflow_input, idempotency_key_required, budget_mismatch, mode_mismatch, or budget_below_minimum.', content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '409': {description: 'idempotency_conflict, instance_in_use, version_unavailable, or insufficient_balance for non-free modes.', content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '503':
+          description: Mode unavailable. A missing offline workflow service returns workflow_unavailable in email-cookie mode. Disabled live-trial returns first_party_live_trial_unavailable. Both errors occur before a run or hold is created.
+          content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}
         default: {$ref: '#/components/responses/Error'}
+  /runs/by-idempotency-key:
+    get:
+      operationId: findSubmittedRun
+      x-aether-phase: P2
+      x-aether-auth-modes: [email-cookie]
+      security: [{sessionCookie: []}]
+      description: Read-only lookup after losing the submission response. Send the original key in the header. A missing or foreign key returns 404. An in-flight submission can be checked again with GET.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+      responses:
+        '200':
+          description: Original run detail
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RunDetail'}
+        '400': {description: idempotency_key_required, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /runs/{id}:
     parameters: [{$ref: '#/components/parameters/ID'}]
     get:
       operationId: getRun
+      x-aether-phase: P2
+      description: Current tenant's run. Email-cookie adds the original input from Run.Config. This read never restarts execution.
       responses:
-        '200': {$ref: '#/components/responses/Run'}
+        '200':
+          description: Full sanitized run including available result. Legacy modes retain their existing projection.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: '#/components/schemas/RunDetail'}
+                  - {$ref: '#/components/schemas/Run'}
+              example: {id: run_example, instance_id: ins_example, app_id: copywriter, version: '1.0.0', mode: copy, status: SUCCEEDED, budget_points: 0, spent_points: 0, unit: points, created_at: '2027-01-02T00:59:00Z', updated_at: '2027-01-02T01:00:00Z', permissions: [], config: {product: 'New bottle', script: ''}, result: {text: 'Pack light.', source: template}}
+        '401': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
   /runs/{id}/stop:
     parameters: [{$ref: '#/components/parameters/ID'}]
@@ -821,15 +1313,21 @@ paths:
     parameters: [{$ref: '#/components/parameters/ID'}]
     get:
       operationId: getRunICEConfig
+      security: [{sessionCookie: []}]
+      x-aether-auth-modes: [cookie]
+      description: Legacy private runtime media. Use the owned GPU session APIs on public account modes.
       responses:
         '404': {$ref: '#/components/responses/Error'}
-        '503': {description: Owned run; real trial unavailable, no ICE credentials issued.}
+        '503': {description: 'Owned run; real trial unavailable, no ICE credentials issued.'}
   /runs/{id}/media/{action}:
     parameters:
       - {$ref: '#/components/parameters/ID'}
       - {name: action, in: path, required: true, schema: {type: string, enum: [offer, speak, interrupt]}}
     post:
       operationId: runMediaAction
+      security: [{sessionCookie: []}]
+      x-aether-auth-modes: [cookie]
+      description: Legacy private runtime media. Use the owned GPU session APIs on public account modes.
       requestBody:
         required: true
         content:
@@ -843,51 +1341,89 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/JSON'}
         default: {$ref: '#/components/responses/Error'}
+  /recent:
+    get:
+      operationId: listRecentActivity
+      x-aether-phase: P3
+      x-aether-auth-modes: [email-cookie]
+      security: [{sessionCookie: []}]
+      description: >-
+        GET /api/recent?limit=20 lists ordinary runs and LiveTalking device session summaries
+        for the current account using its email session cookie. Items are ordered by created_at
+        descending and then id ascending. Use the returned opaque, account-bound next_cursor
+        as the cursor parameter to continue; null indicates the final page. Lifecycle updates
+        do not move items across pages. Responses use Cache-Control no-store. Run ids open
+        GET /api/runs/{id}. Device session ids identify read-only summaries and confer no
+        media or control authority. AI assistant history is obtained independently from
+        the primary-device protocol.
+      parameters: [{$ref: '#/components/parameters/PageLimit'}, {$ref: '#/components/parameters/PageCursor'}]
+      responses:
+        '200':
+          description: Current account activity. Empty pages contain an empty items array.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/CursorPage'}
+                  - {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/RecentItem'}}}}
+              example:
+                items:
+                  - kind: device_session
+                    id: aps_0123456789abcdef0123456789abcdef
+                    title: LiveTalking 数字人
+                    app_id: livetalking
+                    status: STOPPED
+                    release: confirmed
+                    created_at: '2027-01-02T01:02:00Z'
+                    started_at: '2027-01-02T01:02:06Z'
+                    stopped_at: '2027-01-02T01:03:00Z'
+                    released_at: '2027-01-02T01:03:02Z'
+                    updated_at: '2027-01-02T01:03:02Z'
+                  - kind: run
+                    id: run_example
+                    title: 商品文案助手
+                    created_at: '2027-01-02T00:59:00Z'
+                    updated_at: '2027-01-02T01:00:00Z'
+                    app_id: copywriter
+                    status: SUCCEEDED
+                next_cursor: null
+        '400': {$ref: '#/components/responses/InvalidPage'}
+        '401':
+          description: unauthenticated (missing, expired or revoked email session).
+          content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}
+        '403':
+          description: origin_forbidden (request rejected by the origin policy).
+          content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}
+        '404':
+          description: not_found (endpoint unavailable in legacy auth modes).
+          content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}
+        '503':
+          description: recent_unavailable (history storage temporarily unavailable).
+          content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}
+        default: {$ref: '#/components/responses/Error'}
   /chat/capabilities:
     get:
       operationId: getChatCapabilities
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [cookie, public-bearer]
+      description: Legacy platform chat. Returns 404 in email-cookie mode.
       responses:
-        '200': {description: Verified account provider availability, shared UTC quota and fixed preview-point envelope; see chat-wallet.md.}
+        '200': {description: 'Verified account provider availability, shared UTC quota and fixed preview-point envelope; see chat-wallet.md.'}
         default: {$ref: '#/components/responses/Error'}
-  /chat/conversations:
+  /chat/primary-device:
     get:
-      operationId: listChatConversations
+      operationId: getChatPrimaryDevice
+      security: [{sessionCookie: []}]
+      x-aether-auth-modes: [email-cookie]
       responses:
-        '200': {description: Only conversations owned by this verified username and tenant.}
+        '200': {$ref: '#/components/responses/ChatPrimaryDevice'}
         default: {$ref: '#/components/responses/Error'}
-    post:
-      operationId: createChatConversation
-      parameters:
-        - {name: Idempotency-Key, in: header, schema: {type: string}}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title: {type: string, maxLength: 80}
-      responses:
-        '2XX': {description: Created conversation or same-key replay; includes messages array.}
-        default: {$ref: '#/components/responses/Error'}
-  /chat/conversations/{id}:
-    parameters: [{$ref: '#/components/parameters/ID'}]
-    get:
-      operationId: getChatConversation
-      responses:
-        '200': {description: Conversation with ordered user messages and successful assistant answers.}
-        default: {$ref: '#/components/responses/Error'}
-    delete:
-      operationId: deleteChatConversation
-      responses:
-        '204': {description: Chat content deleted; immutable ledger, receipts and quota retained.}
-        default: {$ref: '#/components/responses/Error'}
-  /chat/conversations/{id}/messages:
-    parameters: [{$ref: '#/components/parameters/ID'}]
-    post:
-      operationId: sendChatMessage
-      parameters:
-        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, minLength: 1, maxLength: 128}}
+    put:
+      operationId: setChatPrimaryDevice
+      security: [{sessionCookie: []}]
+      x-aether-auth-modes: [email-cookie]
+      description: Requires exact Origin. Select an owned online Windows amd64 node advertising chat-history-v1, independent of CUDA availability.
+      parameters: [{$ref: '#/components/parameters/NodeOrigin'}]
       requestBody:
         required: true
         content:
@@ -895,21 +1431,166 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [text, provider]
+              required: [node_id]
               properties:
-                text: {type: string, description: At most 4000 UTF-8 bytes.}
-                provider: {type: string, enum: [hopsapi, k1kn]}
+                node_id: {$ref: '#/components/schemas/ChatNodeID'}
+            example: {node_id: node_0123456789abcdef0123456789abcdef0123456789abcdef}
       responses:
-        '2XX':
-          description: Durable chat run; progress is a run snapshot, not token streaming.
+        '200': {$ref: '#/components/responses/ChatPrimaryDevice'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: unsetChatPrimaryDevice
+      security: [{sessionCookie: []}]
+      x-aether-auth-modes: [email-cookie]
+      description: Removes the binding and invalidates in-flight relay traffic. Local data stays on the original device.
+      parameters: [{$ref: '#/components/parameters/NodeOrigin'}]
+      responses:
+        '204': {description: Primary device is unbound.}
+        default: {$ref: '#/components/responses/Error'}
+  /chat/conversations:
+    get:
+      operationId: listChatConversations
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [cookie, public-bearer, email-cookie]
+      description: In email-cookie mode, list conversations on the primary device. In legacy modes, list owned platform conversations.
+      parameters:
+        - {$ref: '#/components/parameters/ChatPrimaryDeviceGuard'}
+        - {$ref: '#/components/parameters/ChatAssistant'}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+        - {$ref: '#/components/parameters/ChatCursor'}
+      responses:
+        '200':
+          description: Current account's conversations in the requested scope.
           content:
             application/json:
               schema:
-                type: object
-                required: [conversation_id, run]
-                properties:
-                  conversation_id: {type: string}
-                  run: {$ref: '#/components/schemas/Run'}
+                oneOf:
+                  - {$ref: '#/components/schemas/ChatHistoryListPage'}
+                  - {type: object, required: [items], not: {required: [next_cursor]}, properties: {items: {type: array, items: {type: object}}}}
+              example: {items: [], next_cursor: null}
+        '409': {$ref: '#/components/responses/ChatHistoryConflict'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createChatConversation
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [cookie, public-bearer, email-cookie]
+      description: Email-cookie mode creates a conversation on the primary device and requires exact Origin, assistant and operation_id. Legacy environments use the existing Idempotency-Key workflow.
+      parameters:
+        - {$ref: '#/components/parameters/ChatPrimaryDeviceGuard'}
+        - {$ref: '#/components/parameters/ChatAssistant'}
+        - {name: Idempotency-Key, in: header, description: Legacy modes., schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: '#/components/schemas/ChatHistoryCreate'}
+                - {type: object, additionalProperties: false, properties: {title: {type: string, maxLength: 80}}}
+            example: {operation_id: op_create_1, title: Example conversation}
+      responses:
+        '201': {$ref: '#/components/responses/ChatHistorySummary'}
+        '200': {description: Legacy same-key replay.}
+        '409': {$ref: '#/components/responses/ChatHistoryConflict'}
+        default: {$ref: '#/components/responses/Error'}
+  /chat/conversations/{id}:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    get:
+      operationId: getChatConversation
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [cookie, public-bearer, email-cookie]
+      description: Email-cookie mode returns a primary-device conversation and one page of messages in append order. Legacy modes return their existing owned platform conversation.
+      parameters:
+        - {$ref: '#/components/parameters/ChatPrimaryDeviceGuard'}
+        - {$ref: '#/components/parameters/ChatAssistant'}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 20, default: 10}}
+        - {$ref: '#/components/parameters/ChatCursor'}
+      responses:
+        '200':
+          description: Conversation details and messages.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/ChatHistoryDetailPage'}
+                  - {type: object, required: [messages], not: {required: [next_cursor]}, properties: {messages: {type: array, items: {type: object}}}}
+        '409': {$ref: '#/components/responses/ChatHistoryConflict'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: renameChatConversation
+      security: [{sessionCookie: []}]
+      x-aether-auth-modes: [email-cookie]
+      parameters:
+        - {$ref: '#/components/parameters/ChatPrimaryDeviceGuard'}
+        - {$ref: '#/components/parameters/ChatRequiredAssistant'}
+        - {$ref: '#/components/parameters/NodeOrigin'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChatHistoryRename'}
+            example: {operation_id: op_rename_1, expected_version: 2, title: New title}
+      responses:
+        '200': {$ref: '#/components/responses/ChatHistorySummary'}
+        '409': {$ref: '#/components/responses/ChatHistoryConflict'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteChatConversation
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [cookie, public-bearer, email-cookie]
+      description: Email-cookie requires exact Origin, assistant and operation ID plus expected version in a JSON body. Legacy modes use their existing delete request without a body.
+      parameters:
+        - {$ref: '#/components/parameters/ChatPrimaryDeviceGuard'}
+        - {$ref: '#/components/parameters/ChatAssistant'}
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChatHistoryMutation'}
+            example: {operation_id: op_delete_1, expected_version: 3}
+      responses:
+        '204': {description: Chat deletion confirmed by the storage owner.}
+        '409': {$ref: '#/components/responses/ChatHistoryConflict'}
+        default: {$ref: '#/components/responses/Error'}
+  /chat/conversations/{id}/messages:
+    parameters: [{$ref: '#/components/parameters/ID'}]
+    post:
+      operationId: sendChatMessage
+      security: [{sessionCookie: []}, {publicBearer: []}]
+      x-aether-auth-modes: [cookie, public-bearer, email-cookie]
+      description: Email-cookie mode requires exact Origin and assistant. Appends messages to the primary device after local commit and does not invoke a model. Legacy modes retain their existing chat model dispatch.
+      parameters:
+        - {$ref: '#/components/parameters/ChatPrimaryDeviceGuard'}
+        - {$ref: '#/components/parameters/ChatAssistant'}
+        - {name: Idempotency-Key, in: header, description: Required in legacy modes., schema: {type: string, minLength: 1, maxLength: 128}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: '#/components/schemas/ChatHistoryAppend'}
+                - type: object
+                  additionalProperties: false
+                  required: [text, provider]
+                  properties:
+                    text: {type: string, description: At most 4000 UTF-8 bytes.}
+                    provider: {type: string, enum: [hopsapi, k1kn]}
+            example: {operation_id: op_append_1, expected_version: 1, messages: [{role: user, content: Example}]}
+      responses:
+        '200':
+          description: Primary-device summary or legacy same-key run replay.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/ChatHistorySummary'}
+                  - {$ref: '#/components/schemas/LegacyChatDispatch'}
+        '201':
+          description: Legacy durable chat run; progress is a run snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LegacyChatDispatch'}
+        '409': {$ref: '#/components/responses/ChatHistoryConflict'}
         default: {$ref: '#/components/responses/Error'}
   /wallet:
     get:
@@ -918,7 +1599,7 @@ paths:
         - {name: type, in: query, schema: {type: string, enum: [credit, freeze, charge, release]}}
         - {name: limit, in: query, schema: {type: integer, default: 50, minimum: 1, maximum: 100}}
       responses:
-        '200': {description: Tenant-only balance, available and held noncash points and activity.}
+        '200': {$ref: '#/components/responses/Wallet'}
         default: {$ref: '#/components/responses/Error'}
   /wallet/redeem:
     post:
@@ -935,13 +1616,33 @@ paths:
               properties:
                 code: {type: string, writeOnly: true, pattern: '^pts_[a-f0-9]{48}$'}
       responses:
-        '200': {description: Wallet snapshot; same-key same-code replay never credits twice.}
+        '200': {$ref: '#/components/responses/Wallet'}
         default: {$ref: '#/components/responses/Error'}
   /owner/invites:
     post:
       operationId: issueRegistrationInvite
+      description: Only the configured wallet owner can issue invitations while signup is enabled. The exact Origin and a valid browser session are required.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+            example: {}
       responses:
-        '201': {description: Invite code returned once; expires after 24 hours.}
+        '201':
+          description: Single-use invite returned once and valid for 24 hours.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, expires_at]
+                properties:
+                  code: {type: string, pattern: '^inv_[0-9a-f]{48}$'}
+                  expires_at: {type: string, format: date-time}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {description: wallet_owner_required or origin_forbidden, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '503': {description: registration_unavailable, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
         default: {$ref: '#/components/responses/Error'}
   /owner/point-codes:
     post:
@@ -971,25 +1672,97 @@ paths:
       security: []
       operationId: getNodeDownloads
       responses:
-        '200': {description: Reviewed immutable portable package metadata; default empty.}
-  /node/downloads/{platform}:
+        '200':
+          description: In email-cookie mode, the anonymous directory reports internal testing only and downloads is always empty. Legacy modes can advertise approved formal download metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [downloads]
+                properties:
+                  downloads: {type: array, items: {$ref: '#/components/schemas/WindowsRelease'}}
+                  internal_test_only: {const: true}
+                if: {required: [internal_test_only]}
+                then: {properties: {downloads: {maxItems: 0}}}
+              example: {downloads: [], internal_test_only: true}
+  /node/downloads/windows:
     get:
-      security: []
       operationId: downloadNodePackage
-      parameters:
-        - {name: platform, in: path, required: true, schema: {type: string, enum: [windows, linux]}}
+      description: Browser session and acceptance for this exact release are required. Email-cookie also requires active internal-test eligibility. Request the full file without Range or conditional headers.
       responses:
         '200':
-          description: Verified portable package bytes.
+          description: Verified approved installer bytes.
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {description: windows_terms_required or origin_forbidden, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '404': {description: Package unavailable or account lacks eligibility, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+  /node/downloads/windows/terms:
+    get:
+      operationId: getWindowsReleaseTerms
+      description: Browser session required. Email-cookie also requires active internal-test eligibility. Return the terms for the currently approved release visible to this account.
+      responses:
+        '200':
+          description: Exact release metadata and installation terms.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [release, terms]
+                properties:
+                  release: {$ref: '#/components/schemas/WindowsRelease'}
+                  terms: {type: string}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+  /node/downloads/windows/consent:
+    post:
+      operationId: consentWindowsRelease
+      description: Browser session and exact Origin required. Email-cookie also requires active internal-test eligibility. Match every version and digest to the active terms response. Include unsigned_risk_accepted=true only for a controlled unsigned CUDA test package.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [accepted, version, sha256, terms_version, terms_sha256, manifest_sha256]
+              properties:
+                accepted: {const: true}
+                version: {type: string}
+                sha256: {$ref: '#/components/schemas/ReleaseDigest'}
+                terms_version: {type: string}
+                terms_sha256: {$ref: '#/components/schemas/ReleaseDigest'}
+                manifest_sha256: {$ref: '#/components/schemas/ReleaseDigest'}
+                unsigned_risk_accepted: {const: true}
+      responses:
+        '204': {description: Acceptance recorded idempotently for this account and package tuple.}
+        '400': {description: windows_consent_invalid, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {description: windows_release_changed, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
   /nodes/capabilities:
     get:
       operationId: getNodeCapabilities
+      description: Browser session, including email-cookie. Device and download permissions are checked independently. In email-cookie mode the downloads list contains only approved internal-test releases the account is eligible to download.
       responses:
-        '200': {description: Operator-scoped availability and fixed CPU task kinds; see nodes.md.}
+        '200':
+          description: Account-scoped availability and fixed CPU task kinds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pairing_available, tasks_available, task_kinds, gpu_platforms, downloads]
+                properties:
+                  pairing_available: {type: boolean}
+                  tasks_available: {type: boolean}
+                  task_kinds: {type: array, items: {type: string}}
+                  gpu_platforms: {type: array, items: {type: string}}
+                  downloads: {type: array, items: {$ref: '#/components/schemas/WindowsRelease'}}
+                  internal_test_only: {const: true, description: Present in email-cookie mode.}
         default: {$ref: '#/components/responses/Error'}
   /nodes:
     get:
@@ -1069,6 +1842,8 @@ paths:
   /assist/recommend:
     post:
       operationId: recommendApp
+      x-aether-phase: P2
+      description: Authenticated read-only recommendation for current visible catalog. Select from Core-supplied candidates and validate against the same list. No task or charge. Legacy modes retain their existing response.
       requestBody:
         required: true
         content:
@@ -1077,10 +1852,28 @@ paths:
               type: object
               required: [query]
               properties:
-                query: {type: string}
+                query: {type: string, minLength: 1, maxLength: 1000, description: At most 4000 UTF-8 bytes.}
+            example: {query: 'Prepare an introduction for a new bottle'}
       responses:
-        '200': {$ref: '#/components/responses/JSON'}
-        default: {$ref: '#/components/responses/Error'}
+        '200':
+          description: Email-cookie recommendation or legacy single suggestion.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/Recommendation'}
+                  - type: object
+                    required: [app_id, reason, prefill]
+                    properties:
+                      app_id: {type: string}
+                      reason: {type: string}
+                      prefill: {type: object, properties: {name: {type: string}, product: {type: string}, script: {type: string}}}
+              example: {match: choices, candidates: [{app_id: copywriter, reason: 'Product introduction', prefill: {product: 'New bottle'}}, {app_id: livetalking, reason: 'Digital presenter', prefill: {script: ''}}]}
+        '400': {description: invalid_query or invalid_json, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '502': {description: upstream_unavailable in legacy modes, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '503': {description: recommendation_unavailable in email-cookie mode. Preserve the draft and allow manual selection., content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
   /assist/analyze:
     post:
       operationId: analyzeRepository
@@ -1114,19 +1907,34 @@ paths:
         '200': {$ref: '#/components/responses/JSON'}
         default: {$ref: '#/components/responses/Error'}
 components:
+  headers:
+    EmailCookie:
+      schema: {type: string}
+      description: Host-only __Host-aetherhub_session with Secure, HttpOnly, SameSite=Lax, Path=/ and Max-Age bounded by server expiry.
   parameters:
+    ChatPrimaryDeviceGuard:
+      name: X-Chat-Primary-Device
+      in: header
+      description: Required in email-cookie mode. Send exactly one value with the node_id previously confirmed via GET /chat/primary-device. Core compares it with the current account binding atomically with enqueueing. Legacy modes do not use this header.
+      schema: {$ref: '#/components/schemas/ChatNodeID'}
+      example: node_0123456789abcdef0123456789abcdef0123456789abcdef
+    ChatAssistant: {name: assistant, in: query, description: Required in email-cookie mode., schema: {$ref: '#/components/schemas/ChatAssistant'}}
+    ChatRequiredAssistant: {name: assistant, in: query, required: true, schema: {$ref: '#/components/schemas/ChatAssistant'}}
+    ChatCursor: {name: cursor, in: query, schema: {$ref: '#/components/schemas/ChatHistoryCursor'}}
+    PageLimit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+    PageCursor: {name: cursor, in: query, description: Opaque continuation bound to the current account and query. Omit on first page., schema: {type: string, minLength: 1, maxLength: 2048}}
     ID: {name: id, in: path, required: true, schema: {type: string}}
     ModelServiceID: {name: id, in: path, required: true, schema: {type: string, pattern: '^ms_[a-f0-9]{48}$'}}
     ModelServiceIfMatch: {name: If-Match, in: header, required: true, schema: {type: string, pattern: '^"[1-9][0-9]*"$'}}
     AppSessionID: {name: id, in: path, required: true, schema: {type: string, pattern: '^aps_[a-f0-9]{32}$'}}
-    NodeOrigin: {name: Origin, in: header, required: true, schema: {type: string}, description: Exact configured HTTPS origin, not browser credentials.}
+    NodeOrigin: {name: Origin, in: header, required: true, schema: {type: string}, description: 'Exact configured HTTPS origin, not browser credentials.'}
     AppNodeLease: {name: Node-Lease, in: header, required: true, schema: {type: string, pattern: '^ngpu_[a-f0-9]{48}$'}}
   securitySchemes:
     sessionCookie:
       type: apiKey
       in: cookie
       name: __Host-aetherhub_session
-      description: Cookie mode only. Localhost HTTP preview uses aether_session. Public-bearer mode never sets or accepts cookies.
+      description: Email-cookie and HTTPS legacy cookie modes. Legacy HTTP loopback preview uses aether_session. Public-bearer never accepts cookies. Machine routes reject browser cookies.
     publicBearer:
       type: http
       scheme: bearer
@@ -1134,7 +1942,7 @@ components:
     nodeBearer:
       type: http
       scheme: bearer
-      description: Node machine credential only; cross-checks exact current account, tenant, and device.
+      description: Node machine credential only. The machine transport rejects browser Cookie, Sec-Fetch-Site, Sec-Fetch-Mode and query parameters even with a valid device credential.
   requestBodies:
     ModelServiceMetadataProbe:
       required: true
@@ -1152,6 +1960,69 @@ components:
         application/json:
           schema: {type: object, additionalProperties: false}
   responses:
+    ChatPrimaryDevice:
+      description: Current primary device binding and chat availability.
+      headers:
+        X-Chat-Primary-Device:
+          required: true
+          description: Advertises that all email-cookie conversation requests require the confirmed node ID as a request header.
+          schema: {type: string, const: required}
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [node_id, status]
+            properties:
+              node_id:
+                oneOf: [{$ref: '#/components/schemas/ChatNodeID'}, {type: 'null'}]
+              status: {enum: [unbound, available, offline, paused, disabled, revoked, expired]}
+          example: {node_id: null, status: unbound}
+    ChatHistoryConflict:
+      description: In email-cookie mode, chat_primary_required means there is no binding. A missing, empty, repeated, comma-joined, malformed or mismatched header for a bound account returns chat_primary_changed before enqueueing, with no binding information. A binding change also invalidates in-flight operations. Writes may return operation_conflict or version_conflict for local mutations. Legacy conflicts retain their existing semantics.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/APIError'}
+          examples:
+            primaryChanged:
+              value: {error: {code: chat_primary_changed, message: Primary device has changed}}
+            primaryRequired:
+              value: {error: {code: chat_primary_required, message: Choose a primary device to access chat history}}
+    ChatHistorySummary:
+      description: Email-cookie primary-device conversation summary after local commit. Legacy create still returns its platform conversation.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - {$ref: '#/components/schemas/ChatHistorySummary'}
+              - {type: object, required: [id], not: {required: [assistant]}}
+          example: {id: c_example, assistant: gpt, title: Example, version: 2, created_at: '2026-12-26T08:00:00Z', updated_at: '2026-12-26T08:01:00Z'}
+    InvalidPage:
+      description: invalid_pagination for malformed limit or unusable cursor
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/APIError'}
+          example: {error: {code: invalid_pagination, message: Invalid pagination parameters}}
+    EmailForbidden:
+      description: origin_forbidden, source_forbidden or account_unavailable after a correct code
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/APIError'}
+          example: {error: {code: origin_forbidden, message: Origin is not allowed}}
+    EmailRateLimited:
+      description: email_rate_limited
+      headers:
+        Retry-After: {schema: {type: integer, minimum: 1}, description: Seconds until retry}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/APIError'}
+          example: {error: {code: email_rate_limited, message: Too many requests. Try again later.}}
+    EmailUnavailable:
+      description: email_unavailable
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/APIError'}
+          example: {error: {code: email_unavailable, message: Email authentication is temporarily unavailable}}
     ModelService:
       description: Safe model service metadata; never a provider credential or billing record.
       content:
@@ -1169,16 +2040,55 @@ components:
               latency_ms: {type: integer, minimum: 0}
               models: {type: array, items: {type: string}}
     ModelInferenceOutput:
-      description: In-memory generated text only. Usage, if present, is provider-reported and not a financial receipt.
+      description: Generated text is returned to the original request. Platform success includes a settled billing receipt.
       content:
         application/json:
           schema:
             type: object
-            required: [text, wallet_points_charged]
+            required: [text]
+            oneOf:
+              - {required: [wallet_points_charged]}
+              - required: [billing, usage]
+                properties: {billing: {properties: {status: {const: settled}}}}
             properties:
-              text: {type: string, maxLength: 8000}
+              text: {type: string, maxLength: 24576, description: At most 24576 UTF-8 bytes.}
               usage: {$ref: '#/components/schemas/ModelProviderUsage'}
               wallet_points_charged: {type: integer, const: 0}
+              billing: {$ref: '#/components/schemas/ModelBilling'}
+    Wallet:
+      description: Current tenant wallet. Same-key same-code redemption replay returns the current snapshot.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [balance_points, available_points, held_points, unit, can_issue_codes, precision, items, items_minor]
+            properties:
+              balance_points: {type: integer}
+              available_points: {type: integer}
+              held_points: {type: integer}
+              unit: {const: points}
+              can_issue_codes: {type: boolean}
+              precision: {$ref: '#/components/schemas/WalletPrecision'}
+              items:
+                type: array
+                items:
+                  allOf:
+                    - {$ref: '#/components/schemas/WalletActivity'}
+                    - type: object
+                      required: [amount_points, unit]
+                      properties:
+                        amount_points: {type: integer}
+                        unit: {const: points}
+              items_minor:
+                type: array
+                items:
+                  allOf:
+                    - {$ref: '#/components/schemas/WalletActivity'}
+                    - type: object
+                      required: [amount_minor, unit]
+                      properties:
+                        amount_minor: {type: integer}
+                        unit: {const: point_minor}
     AppSession:
       description: Account-owned app session snapshot, not independent proof of hardware reclamation
       content:
@@ -1214,17 +2124,358 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Run'}
   schemas:
+    ChatAssistant: {type: string, enum: [gpt, gemini, claude, general]}
+    LegacyChatDispatch:
+      type: object
+      required: [conversation_id, run]
+      properties:
+        conversation_id: {type: string}
+        run: {$ref: '#/components/schemas/Run'}
+    ChatNodeID: {type: string, pattern: '^node_[a-f0-9]{48}$'}
+    ChatHistoryRequestID: {type: string, pattern: '^chreq_[a-f0-9]{48}$'}
+    ChatLocalID: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+    ChatHistoryCursor: {type: string, pattern: '^[A-Za-z0-9_-]{1,512}$'}
+    ChatHistoryVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+    ChatHistoryTitle: {type: string, minLength: 1, maxLength: 240, description: Nonblank and at most 240 UTF-8 bytes.}
+    ChatHistoryMessageFields:
+      type: object
+      required: [role, content]
+      properties:
+        role: {enum: [user, assistant]}
+        content: {type: string, minLength: 1, maxLength: 24576, description: Nonblank and at most 24576 decoded UTF-8 bytes inclusive. Reject 24577 bytes on append and detail result. No NUL.}
+    ChatHistoryMessageInput:
+      allOf: [{$ref: '#/components/schemas/ChatHistoryMessageFields'}]
+      unevaluatedProperties: false
+    ChatHistoryMessage:
+      allOf:
+        - {$ref: '#/components/schemas/ChatHistoryMessageFields'}
+        - type: object
+          required: [id, created_at]
+          properties:
+            id: {$ref: '#/components/schemas/ChatLocalID'}
+            created_at: {type: string, format: date-time}
+      unevaluatedProperties: false
+    ChatHistoryMessages: {type: array, minItems: 1, maxItems: 2, items: {$ref: '#/components/schemas/ChatHistoryMessageInput'}}
+    ChatHistoryCreate:
+      type: object
+      additionalProperties: false
+      required: [operation_id]
+      properties:
+        operation_id: {$ref: '#/components/schemas/ChatLocalID'}
+        title: {$ref: '#/components/schemas/ChatHistoryTitle'}
+    ChatHistoryMutationFields:
+      type: object
+      required: [operation_id, expected_version]
+      properties:
+        operation_id: {$ref: '#/components/schemas/ChatLocalID'}
+        expected_version: {$ref: '#/components/schemas/ChatHistoryVersion'}
+    ChatHistoryMutation:
+      allOf: [{$ref: '#/components/schemas/ChatHistoryMutationFields'}]
+      unevaluatedProperties: false
+    ChatHistoryRename:
+      allOf:
+        - {$ref: '#/components/schemas/ChatHistoryMutationFields'}
+        - {type: object, required: [title], properties: {title: {$ref: '#/components/schemas/ChatHistoryTitle'}}}
+      unevaluatedProperties: false
+    ChatHistoryAppend:
+      allOf:
+        - {$ref: '#/components/schemas/ChatHistoryMutationFields'}
+        - {type: object, required: [messages], properties: {messages: {$ref: '#/components/schemas/ChatHistoryMessages'}}}
+      unevaluatedProperties: false
+    ChatHistorySummaryFields:
+      type: object
+      required: [id, assistant, title, version, created_at, updated_at]
+      properties:
+        id: {$ref: '#/components/schemas/ChatLocalID'}
+        assistant: {$ref: '#/components/schemas/ChatAssistant'}
+        title: {$ref: '#/components/schemas/ChatHistoryTitle'}
+        version: {$ref: '#/components/schemas/ChatHistoryVersion'}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    ChatHistorySummary:
+      allOf: [{$ref: '#/components/schemas/ChatHistorySummaryFields'}]
+      unevaluatedProperties: false
+    ChatHistoryListPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/ChatHistorySummary'}}
+        next_cursor:
+          oneOf: [{$ref: '#/components/schemas/ChatHistoryCursor'}, {type: 'null'}]
+    ChatHistoryDetailPage:
+      allOf:
+        - {$ref: '#/components/schemas/ChatHistorySummaryFields'}
+        - type: object
+          required: [messages, next_cursor]
+          properties:
+            messages: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/ChatHistoryMessage'}}
+            next_cursor:
+              oneOf: [{$ref: '#/components/schemas/ChatHistoryCursor'}, {type: 'null'}]
+      unevaluatedProperties: false
+    ChatHistoryCommand:
+      type: object
+      additionalProperties: false
+      description: See chat-history-v1.md for operation-specific fields, storage isolation and replay rules.
+      required: [request_id, account_id, assistant, operation, expires_at]
+      properties:
+        request_id: {$ref: '#/components/schemas/ChatHistoryRequestID'}
+        account_id: {type: string, pattern: '^cha_[a-f0-9]{64}$'}
+        assistant: {$ref: '#/components/schemas/ChatAssistant'}
+        operation: {enum: [list, get, create, append, rename, delete]}
+        expires_at: {type: string, format: date-time}
+        conversation_id: {$ref: '#/components/schemas/ChatLocalID'}
+        operation_id: {$ref: '#/components/schemas/ChatLocalID'}
+        expected_version: {$ref: '#/components/schemas/ChatHistoryVersion'}
+        title: {$ref: '#/components/schemas/ChatHistoryTitle'}
+        messages: {$ref: '#/components/schemas/ChatHistoryMessages'}
+        limit: {type: integer, minimum: 1, maximum: 50}
+        cursor: {$ref: '#/components/schemas/ChatHistoryCursor'}
+    ChatHistoryResult:
+      type: object
+      additionalProperties: false
+      required: [request_id]
+      oneOf: [{required: [result]}, {required: [error]}]
+      properties:
+        request_id: {$ref: '#/components/schemas/ChatHistoryRequestID'}
+        result:
+          oneOf:
+            - {$ref: '#/components/schemas/ChatHistoryListPage'}
+            - {$ref: '#/components/schemas/ChatHistoryDetailPage'}
+            - {$ref: '#/components/schemas/ChatHistorySummary'}
+            - {type: object, maxProperties: 0}
+        error:
+          type: object
+          additionalProperties: false
+          required: [code]
+          properties:
+            code: {enum: [not_found, invalid_cursor, version_conflict, operation_conflict, chat_device_failure]}
+    ReleaseDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+    WindowsRelease:
+      type: object
+      required: [platform, arch, version, url, size_bytes, sha256, terms_version, terms_sha256, manifest_sha256]
+      properties:
+        platform: {const: windows}
+        arch: {const: amd64}
+        version: {type: string}
+        url: {const: /api/node/downloads/windows}
+        size_bytes: {type: integer, minimum: 1, maximum: 16777216}
+        sha256: {$ref: '#/components/schemas/ReleaseDigest'}
+        terms_version: {type: string}
+        terms_sha256: {$ref: '#/components/schemas/ReleaseDigest'}
+        manifest_sha256: {$ref: '#/components/schemas/ReleaseDigest'}
+        profile: {type: string}
+        unsigned: {type: boolean}
+        distribution_policy: {type: string}
+        channel: {const: internal-test, description: Present for all email-cookie Windows download profiles.}
+    NextCursor: {type: [string, 'null'], description: Null means no further results.}
+    CursorPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items: {type: array}
+        next_cursor: {$ref: '#/components/schemas/NextCursor'}
+    RunPage:
+      allOf:
+        - {$ref: '#/components/schemas/CursorPage'}
+        - type: object
+          properties:
+            items: {type: array, items: {$ref: '#/components/schemas/RunSummary'}}
+    RunSummary:
+      type: object
+      required: [id, app_id, status, budget_points, spent_points, updated_at]
+      properties:
+        id: {type: string}
+        app_id: {type: string}
+        status: {type: string}
+        budget_points: {type: integer, minimum: 0}
+        spent_points: {type: integer, minimum: 0}
+        updated_at: {type: string, format: date-time}
+    RunDetail:
+      allOf:
+        - {$ref: '#/components/schemas/Run'}
+        - type: object
+          required: [config]
+          properties:
+            config:
+              type: object
+              required: [product, script]
+              properties:
+                product: {type: string}
+                script: {type: string}
+    Recommendation:
+      type: object
+      required: [match, candidates]
+      properties:
+        match: {enum: [exact, choices, none]}
+        candidates:
+          type: array
+          maxItems: 3
+          items:
+            type: object
+            required: [app_id, reason, prefill]
+            properties:
+              app_id: {type: string}
+              reason: {type: string}
+              prefill: {type: object, additionalProperties: false, properties: {product: {type: string}, script: {type: string}}}
+      allOf:
+        - if: {properties: {match: {const: exact}}}
+          then: {properties: {candidates: {minItems: 1, maxItems: 1}}}
+        - if: {properties: {match: {const: choices}}}
+          then: {properties: {candidates: {minItems: 2}}}
+        - if: {properties: {match: {const: none}}}
+          then: {properties: {candidates: {maxItems: 0}}}
+    RecentItem:
+      type: object
+      additionalProperties: false
+      required: [kind, id, title, created_at, updated_at, app_id, status]
+      properties:
+        kind: {enum: [run, device_session]}
+        id: {type: string}
+        title: {type: string, description: Application display label. No user-provided title or input is used.}
+        created_at: {type: string, format: date-time, description: Immutable run or reservation creation time and primary sort key.}
+        updated_at: {type: string, format: date-time, description: Latest recorded state change. An inferred interruption does not fabricate an update time.}
+        app_id: {type: string}
+        status: {type: string}
+        started_at: {type: string, format: date-time, description: When Core accepted the authenticated READY notification. Omitted until known.}
+        stopped_at: {type: string, format: date-time, description: When Core terminated the live session. Omitted if termination time is unknown or the session is active.}
+        released_at: {type: string, format: date-time, description: When Core accepted the first authenticated device release receipt. Present only when release is confirmed.}
+        release:
+          type: string
+          enum: [not_claimed, pending, unconfirmed, confirmed]
+          description: >-
+            not_claimed means no device claim is known and the current broker or a recorded
+            terminal state can verify this. pending means the claimed session awaits proof of
+            release, including while active. unconfirmed means evidence is missing after loss,
+            timeout or restart. Only confirmed proves resources were released.
+      oneOf:
+        - properties:
+            kind: {const: run}
+            status: {enum: [PENDING, PREPARING, RUNNING, STOPPING, STOPPED, SUCCEEDED, FAILED, RECONCILING]}
+            release: false
+            started_at: false
+            stopped_at: false
+            released_at: false
+        - required: [release]
+          properties:
+            kind: {const: device_session}
+            id: {pattern: '^aps_[0-9a-f]{32}$'}
+            app_id: {const: livetalking}
+            status:
+              enum: [PENDING, STARTING, READY, STOPPED, FAILED, INTERRUPTED]
+              description: INTERRUPTED means the last recorded active session has no live broker after restart. Its exact stop time and release are unknown.
+          if: {properties: {release: {const: confirmed}}}
+          then: {required: [released_at]}
+          else: {properties: {released_at: false}}
+    APIError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}
+    Session:
+      type: object
+      required: [tenant_id, display_name, balance_points, available_points, unit, demo, precision]
+      properties:
+        tenant_id: {type: string}
+        display_name: {type: string}
+        balance_points: {type: integer}
+        available_points: {type: integer}
+        unit: {const: points}
+        demo: {type: boolean}
+        precision: {$ref: '#/components/schemas/WalletPrecision'}
+    EmailSession:
+      allOf:
+        - {$ref: '#/components/schemas/Session'}
+        - type: object
+          required: [expires_at]
+          properties:
+            demo: {const: false}
+            expires_at: {type: string, format: date-time}
     ModelDispatchID:
       type: string
       pattern: '^mi_[a-f0-9]{48}$'
       description: Prefix mi_, 12 lowercase hexadecimal UTC Unix milliseconds, then 36 lowercase hexadecimal characters from 18 random bytes. Active admission age up to 24h and future skew up to 5 min.
+    WalletPrecision:
+      type: object
+      required: [unit, scale, balance_minor, available_minor, held_minor]
+      properties:
+        unit: {const: point_minor}
+        scale: {const: 100}
+        balance_minor: {type: integer}
+        available_minor: {type: integer}
+        held_minor: {type: integer}
+    WalletActivity:
+      type: object
+      required: [run_id, type, at]
+      properties:
+        run_id: {type: string, description: Run or opaque billing ledger reference.}
+        type: {type: string, enum: [credit, freeze, charge, release]}
+        at: {type: string, format: date-time}
+    ModelInferenceReference:
+      type: object
+      additionalProperties: false
+      required: [scope, service_id, model_id, revision]
+      properties:
+        scope: {type: string, enum: [personal, platform]}
+        service_id: {type: string, pattern: '^ms_[a-f0-9]{48}$'}
+        model_id: {type: string, pattern: '^mm_[a-f0-9]{48}$'}
+        revision: {$ref: '#/components/schemas/ModelPriceVersion'}
+    ModelConversationID: {type: string, minLength: 1, maxLength: 128, pattern: '^[!-~]+$'}
+    ModelAuthorizationReference:
+      type: object
+      additionalProperties: false
+      required: [id, max_charge_minor]
+      properties:
+        id: {type: string, pattern: '^ma_[a-f0-9]{48}$'}
+        price_version: {$ref: '#/components/schemas/ModelPriceVersion'}
+        max_charge_minor: {type: integer, minimum: 0, maximum: 1000000000}
+      if: {required: [price_version]}
+      then: {properties: {max_charge_minor: {minimum: 1}}}
+      else: {properties: {max_charge_minor: {const: 0}}}
+    ModelPriceVersion: {type: integer, minimum: 1, maximum: 9007199254740991}
+    ModelPricing:
+      type: object
+      required: [price_version, unit, input_minor_per_1k, output_minor_per_1k]
+      properties:
+        price_version: {$ref: '#/components/schemas/ModelPriceVersion'}
+        unit: {const: point_minor}
+        input_minor_per_1k: {type: integer, minimum: 0, maximum: 10000000}
+        output_minor_per_1k: {type: integer, minimum: 0, maximum: 10000000}
+    ModelQuota:
+      type: object
+      required: [daily_request_limit, daily_budget_minor]
+      properties:
+        daily_request_limit: {type: integer, minimum: 1, maximum: 10000}
+        daily_budget_minor: {type: integer, minimum: 1, maximum: 1000000000}
+    ModelBilling:
+      type: object
+      required: [scope, status, unit, price_version, held_minor, charged_minor]
+      properties:
+        scope: {const: platform}
+        status: {type: string, enum: [pending, settled, pending_review, released]}
+        unit: {const: point_minor}
+        price_version: {$ref: '#/components/schemas/ModelPriceVersion'}
+        held_minor: {type: integer, minimum: 0}
+        charged_minor: {type: [integer, 'null'], minimum: 0}
+      allOf:
+        - if: {properties: {status: {enum: [pending, pending_review]}}}
+          then: {properties: {held_minor: {minimum: 1}, charged_minor: {const: null}}}
+        - if: {properties: {status: {const: released}}}
+          then: {properties: {held_minor: {const: 0}, charged_minor: {const: 0}}}
+        - if: {properties: {status: {const: settled}}}
+          then: {properties: {held_minor: {const: 0}, charged_minor: {type: integer, minimum: 1}}}
     ModelProviderUsage:
       type: object
       required: [input_tokens, output_tokens, total_tokens, source]
       properties:
         input_tokens: {type: integer, minimum: 0, maximum: 1000000}
-        output_tokens: {type: integer, minimum: 0, maximum: 600}
-        total_tokens: {type: integer, minimum: 0, maximum: 1000600}
+        output_tokens: {type: integer, minimum: 0, maximum: 36864}
+        total_tokens: {type: integer, minimum: 0, maximum: 1036864}
         source: {type: string, const: provider_reported}
     ModelUsageEntry:
       allOf:
@@ -1236,7 +2487,7 @@ components:
             purpose: {type: string, enum: [chat, copy, livetalking_text, inference_test]}
             reported_at: {type: string, format: date-time}
             wallet_points_charged: {type: integer, const: 0}
-    ModelServiceKind: {type: string, enum: [openai, deepseek, hops, k1kn, openai-compatible]}
+    ModelServiceKind: {type: string, enum: [openai, gemini, deepseek, hops, k1kn, openai-compatible]}
     ModelServiceList:
       type: object
       required: [available, transport_available, inference_available, platform_manage_available, items]
@@ -1274,6 +2525,8 @@ components:
               model: {type: string}
               name: {type: string}
               enabled: {type: boolean}
+              pricing: {$ref: '#/components/schemas/ModelPricing'}
+              quota: {$ref: '#/components/schemas/ModelQuota'}
     AppSession:
       type: object
       required: [id, app_id, execution, node_id, status, generation, release]
@@ -1371,7 +2624,7 @@ components:
         version: {type: string}
         mode: {$ref: '#/components/schemas/Mode'}
         status: {type: string, enum: [PENDING, PREPARING, RUNNING, STOPPING, SUCCEEDED, STOPPED, FAILED, RECONCILING]}
-        budget_points: {type: integer, minimum: 3}
+        budget_points: {type: integer, minimum: 0}
         spent_points: {type: integer, minimum: 0}
         budget_cents: {type: integer, minimum: 3, deprecated: true}
         spent_cents: {type: integer, minimum: 0, deprecated: true}

@@ -1,0 +1,53 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>官网样稿 · AetherHub</title>
+<link rel="stylesheet" href="../../app/brand.css"><link rel="stylesheet" href="base.css"><style>
+body{background:var(--ah-site)}
+header{position:fixed;inset:0 0 auto;z-index:10;transition:background .18s,border-color .18s;border-bottom:1px solid transparent}
+header.solid{background:rgba(11,11,10,.82);backdrop-filter:blur(14px);border-color:var(--ah-line)}
+.bar{max-width:1472px;height:64px;margin:auto;padding:0 32px;display:flex;align-items:center;gap:34px}.bar nav{display:flex;gap:28px;font-size:14px;color:#cfcfd4}.bar nav a:hover{color:#fff}.bar .end{margin-left:auto;display:flex;gap:10px;align-items:center}
+.hero{position:relative;padding:172px 24px 0;text-align:center;overflow:hidden}
+#aurora{position:absolute;inset:0 0 auto;width:100%;height:860px;z-index:-1;mask-image:linear-gradient(#000 62%,transparent)}
+.hero::before{content:'';position:absolute;z-index:-1;left:50%;top:120px;width:980px;height:400px;transform:translateX(-50%);background:radial-gradient(closest-side,rgba(11,11,10,.86),rgba(11,11,10,.5) 60%,transparent)}
+h1{font-size:clamp(42px,5vw,72px);line-height:1.12;font-weight:680;letter-spacing:-.035em}h1 span{display:block;color:#b9bcc0}
+.hero>p{max-width:540px;margin:22px auto 0;font-size:18px;color:#c2c2c8}.ln{display:block}
+.cta{display:flex;justify-content:center;gap:12px;margin-top:34px;flex-wrap:wrap}.link{display:inline-flex;align-items:center;gap:7px;margin-top:20px;color:#c9c9cf;font-size:15px}.link:hover{color:var(--ah-accent)}
+.demo{max-width:1088px;margin:62px auto 0;text-align:left}
+.tabs{display:flex;justify-content:center;gap:6px;margin-bottom:18px;align-items:center}.tabs button{padding:8px 16px;color:var(--ah-muted);font-weight:550;border-radius:10px;position:relative}.tabs button[aria-selected=true]{color:#fff}.tabs button[aria-selected=true]::after{content:'';position:absolute;left:16px;right:16px;bottom:0;height:2px;border-radius:2px;background:var(--ah-accent)}
+.tabs .pp{padding:8px;display:grid}
+.panel{border:1px solid var(--ah-line-hi);border-radius:20px;background:rgba(20,20,19,.92);overflow:hidden;box-shadow:0 40px 120px #000a}
+.ask{display:flex;align-items:center;gap:14px;padding:20px 20px 20px 26px;font-size:17px;min-height:78px;border-bottom:1px solid var(--ah-line)}.ask p{flex:1}.ask i{width:38px;height:38px;border-radius:11px;background:var(--ah-accent);color:var(--ah-on-accent);display:grid;place-items:center}
+.split{display:grid;grid-template-columns:36% 64%;height:352px}.steps{padding:26px;border-right:1px solid var(--ah-line);display:grid;align-content:start;gap:18px}
+.steps li{display:flex;gap:12px;align-items:center;color:var(--ah-dim)}.steps li b{width:22px;height:22px;border-radius:50%;border:1.5px solid #4a4a50;display:grid;place-items:center;flex:none}.steps li b svg{width:13px;height:13px;opacity:0;stroke-width:3}.steps li.done{color:#e5e5e8}.steps li.done b{background:var(--ah-accent);border-color:var(--ah-accent);color:var(--ah-on-accent)}.steps li.done b svg{opacity:1}.steps li.now{color:#fff}.steps li.now b{border-color:var(--ah-accent)}
+.out{padding:26px 30px;position:relative;overflow:hidden}.out>*{opacity:0;transform:translateY(6px);transition:opacity .3s,transform .3s}.out>.in{opacity:1;transform:none}.out h3{font-size:22px;font-weight:650;letter-spacing:-.015em}.out p{margin-top:12px;color:#d0d0d5;max-width:54ch}
+.sample{position:absolute;right:18px;top:18px;font-size:12px;color:var(--ah-dim);opacity:1!important;transform:none!important}
+.host{display:grid;grid-template-columns:190px 1fr;gap:26px;height:300px}.screen{border-radius:16px;overflow:hidden;background:linear-gradient(165deg,#2d3320,#12130f 70%)}.screen svg{width:100%;height:100%}.cap{align-self:end;font-size:19px;line-height:1.55}.cap mark{background:none;color:var(--ah-accent)}
+.wave{display:flex;gap:4px;align-items:center;height:32px;margin-bottom:18px}.wave i{width:3px;height:100%;border-radius:3px;background:var(--ah-accent);transform:scaleY(.25);animation:w .7s ease-in-out infinite alternate}@keyframes w{to{transform:scaleY(1)}}
+.bub{border-radius:16px;padding:12px 16px;background:var(--ah-card-hi);width:fit-content;max-width:80%;margin-left:auto}.why{max-width:1088px;margin:130px auto;display:grid;grid-template-columns:1.15fr 1fr;gap:20px 80px;text-align:left}.why h2{font-size:38px;line-height:1.25;letter-spacing:-.025em;font-weight:660}.why dl{display:grid;gap:26px}.why dt{font-weight:620;font-size:17px}.why dd{color:var(--ah-muted);margin-top:4px}
+@media(max-width:1000px){.bar nav{display:none}}
+@media(max-width:767px){.bar{padding:0 16px}.hero{padding:124px 16px 0}.hero>p{font-size:15px}.demo{margin-top:44px}.split{display:flex;flex-direction:column-reverse;height:auto}.steps{border-right:0;border-top:1px solid var(--ah-line);gap:12px}.out{min-height:290px;padding:40px 20px 20px}.host{grid-template-columns:120px 1fr;gap:16px;height:230px}.cap{font-size:16px}.ask{font-size:15px;padding:14px}.tabs button{padding:8px 10px}.why{grid-template-columns:1fr;gap:34px;margin:90px auto}.why h2{font-size:29px}}
+</style></head><body>
+<header id="top"><div class="bar"><a href="#" data-logo aria-label="AetherHub 首页"></a><nav aria-label="主导航"><a href="#">应用市场</a><a href="assistants.html">AI 助手</a><a href="download.html">客户端</a><a href="#">帮助</a></nav><div class="end"><a href="#" class="btn small quiet">登录</a></div></div></header>
+<main><section class="hero"><canvas id="aurora" aria-hidden="true"></canvas>
+<h1>一台电脑，<span>一支 AI 团队。</span></h1><p><span class="ln">用自己的设备，运行真正有用的 AI 应用。</span><span class="ln">从商品文案到数字人播报，都在同一个工作台完成。</span></p>
+<div class="cta"><a class="btn primary" href="new-task.html">开始第一个任务</a><a class="btn quiet" href="#">浏览应用市场</a></div><a class="link" href="download.html">连接我的电脑 <span data-i="right"></span></a>
+<div class="demo" id="demo"><div class="tabs" role="tablist" aria-label="产品演示"><button role="tab">商品文案</button><button role="tab">AI 对话</button><button role="tab">AI 数字人</button><button class="pp" id="pp" aria-label="暂停演示"></button></div>
+<div class="panel"><div class="ask"><p id="q"></p><i data-i="up"></i></div><div class="split"><ol class="steps" id="steps"></ol><div class="out" id="out"></div></div></div></div></section>
+<section class="why" style="padding:0 24px"><h2>说清要做什么，<br>剩下的交给合适的应用。</h2><dl><div><dt>没有显卡也能开始</dt><dd>文案、表格和资料整理直接在网页完成，新账户带 30 点可用。</dd></div><div><dt>模型用你自己的</dt><dd>接入你的服务密钥，GPT、Gemini、Claude 各有独立的对话和历史。</dd></div><div><dt>数字人在你的电脑上运行</dt><dd>画面和声音由你的 NVIDIA 显卡生成，不借用别人的设备。</dd></div></dl></section></main>
+<script src="parts.js"></script><script src="aurora.js"></script><script>
+// One clock drives tab, steps and output. 10 s per scene: 0–1.5 ask, 1.5–6 steps, 6–9.5 read, fade.
+const scenes=[
+ {q:'给一款 500 mL 户外水杯写三句上架文案，重点讲单手开盖和便携。',s:['识别商品','整理卖点','写标题','生成正文'],o:['<h3>单手就能喝的户外水杯</h3>','<p>500 mL，刚好装下半天的水。放进背包侧袋，走到哪带到哪。</p>','<p>拇指一按就开盖，骑车、爬坡、牵着孩子，都不用停下来。</p>','<p>不占地方，也不用两只手。出门那一刻，顺手带上它。</p>']},
+ {q:'帮我比较本地备份和云端备份，家里大概有 2 TB 照片。',s:['选择助手','确认发送范围','等待完整回复'],o:['<p class="bub">家里大概有 2 TB 照片，本地备份还是云端备份？</p>','<p>建议两份都留：硬盘放一份日常用，云端放一份防丢失和损坏。</p>','<p>2 TB 首次上传会比较久。先传最近三年的照片，旧照片分批补齐。</p>']},
+ {q:'用这段新品介绍做一次数字人试播，我想先听开场。',s:['载入台词','检查设备','开始试播','显示字幕'],o:[`<div class="host"><div class="screen"><svg viewBox="0 0 190 300" aria-hidden="true"><defs><linearGradient id="s" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#e9ecd8"/><stop offset="1" stop-color="#8f9a5c"/></linearGradient></defs><circle cx="95" cy="112" r="62" fill="#d0ff00" opacity=".13"/><path d="M28 300c4-66 30-92 67-92s63 26 67 92z" fill="#3b4229"/><path d="M80 178h30v36c-8 9-22 9-30 0z" fill="#aab07c"/><ellipse cx="95" cy="138" rx="39" ry="50" fill="url(#s)"/><path d="M54 142C44 92 66 74 95 74s51 18 41 68c-2-20-9-33-22-40-20 8-44 6-52 12-5 6-7 16-8 28z" fill="#22251a"/><path d="M80 138h9M101 138h9" stroke="#22251a" stroke-width="3.500" stroke-linecap="round"/><path d="M84 162q11 8 22 0" stroke="#22251a" stroke-width="3" fill="none" stroke-linecap="round"/></svg></div><div class="cap"><div class="wave">${'<i></i>'.repeat(14)}</div>大家好，今天带来一款<mark>单手就能打开</mark>的户外水杯。</div></div>`]}];
+document.querySelectorAll('.wave i').forEach((e,i)=>e.style.animationDelay=-i*.13+'s');
+const tabs=[...document.querySelectorAll('[role=tab]')],pp=document.getElementById('pp'),demo=document.getElementById('demo');
+const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches,ask=new URLSearchParams(location.search);
+let cur=-1,t=0,paused=reduce||ask.has('still'),hold=false,prev=performance.now();
+const show=n=>{cur=n;const s=scenes[n];q.textContent=s.q;steps.innerHTML=s.s.map(x=>`<li><b>${icon('check')}</b>${x}</li>`).join('');out.innerHTML='<span class="sample">演示</span>'+s.o.join('');document.querySelectorAll('.wave i').forEach((e,i)=>e.style.animationDelay=-i*.13+'s');tabs.forEach((b,i)=>b.setAttribute('aria-selected',i===n));paint();};
+const paint=()=>{const s=scenes[cur],p=paused&&t===0?1:Math.min(1,Math.max(0,(t-1.5)/4.5)),done=Math.floor(p*s.s.length+1e-6);[...steps.children].forEach((li,i)=>{li.className=i<done?'done':i===done?'now':'';});const items=[...out.children].slice(1);items.forEach((e,i)=>e.classList.toggle('in',p>=1||p*items.length>i+.6));};
+const btn=()=>{pp.innerHTML=icon(paused?'play':'pause');pp.setAttribute('aria-label',paused?'继续演示':'暂停演示');};
+tabs.forEach((b,i)=>b.onclick=()=>{t=0;paused=true;show(i);btn();});pp.onclick=()=>{paused=!paused;btn();};
+demo.onmouseenter=demo.onfocusin=()=>hold=true;demo.onmouseleave=demo.onfocusout=()=>hold=false;
+show(Number(ask.get('scene')||0));btn();
+if(!reduce)setInterval(()=>{const n=performance.now(),d=(n-prev)/1000;prev=n;if(paused||hold||document.hidden)return;t+=Math.min(d,.5);if(t>=10){t=0;show((cur+1)%scenes.length);}else paint();},100);
+const nav=document.getElementById('top');addEventListener('scroll',()=>nav.classList.toggle('solid',scrollY>24),{passive:true});
+</script></body></html>

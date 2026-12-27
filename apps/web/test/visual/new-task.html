@@ -1,0 +1,18 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>新任务样稿 · AetherHub</title>
+<link rel="stylesheet" href="../../app/brand.css"><link rel="stylesheet" href="base.css"><style>
+.center{min-height:100%;display:grid;align-content:center;justify-items:center;padding:40px 24px 9vh}.wrap{width:100%;max-width:768px}
+h1{font-size:36px;font-weight:660;letter-spacing:-.03em;line-height:1.3}h1 em{font-style:normal;color:var(--ah-accent)}
+.cats{display:flex;gap:8px;margin:26px 0 14px;flex-wrap:wrap}.cats button{height:36px;padding:0 14px;border-radius:10px;color:var(--ah-muted);border:1px solid var(--ah-line)}.cats button[aria-expanded=true]{color:var(--ah-text);background:var(--ah-card-hi)}
+.box{border:1px solid var(--ah-line-hi);border-radius:20px;background:var(--ah-card);padding:18px 14px 12px 20px;transition:border-color .18s}.box:focus-within{border-color:rgba(208,255,0,.6)}
+textarea{width:100%;height:66px;resize:none;border:0;outline:0;background:none;color:inherit;font:16px/1.6 var(--ah-font)}textarea::placeholder{color:var(--ah-dim)}
+.row{display:flex;align-items:center;gap:6px}.pick{display:flex;align-items:center;gap:5px;height:36px;padding:0 10px;border-radius:10px;color:var(--ah-muted);font-size:14px}.pick:hover{background:var(--ah-card-hi)}.send{margin-left:auto;width:36px;height:36px;border-radius:11px;background:var(--ah-accent);color:var(--ah-on-accent);display:grid;place-items:center}
+.state{margin:12px 4px 0;font-size:13px;color:var(--ah-dim)}
+.ex{display:grid;grid-template-rows:0fr;transition:grid-template-rows .18s,opacity .18s;opacity:0}.ex.open{grid-template-rows:1fr;opacity:1}.ex>div{overflow:hidden;display:flex;gap:18px;flex-wrap:wrap}.ex button{color:#d5d5da;font-size:14px;padding:0 0 14px}.ex button:hover{color:var(--ah-accent)}
+@media(max-width:767px){.center{min-height:0;align-content:start;padding:clamp(28px,8dvh,72px) 16px 24px}h1{font-size:28px}.cats{flex-wrap:nowrap;overflow:auto;margin-inline:-16px;padding-inline:16px;scrollbar-width:none}.cats button{flex:none}}
+</style></head><body><div class="app"><main class="pane" data-console="new"><div class="center"><div class="wrap">
+<h1>有任务？交给 <em>AetherHub</em>。</h1>
+<div class="cats"><button aria-expanded="false">内容创作</button><button aria-expanded="false">电商</button><button aria-expanded="false">数据分析</button><button aria-expanded="false">文档整理</button></div>
+<div class="ex" id="ex"><div id="list"></div></div>
+<div class="box"><textarea id="ask" aria-label="描述你的任务" placeholder="说说你想完成什么"></textarea><div class="row"><button class="pick" id="app">选择应用<span data-i="chev"></span></button><button class="pick">帮我推荐</button><button class="send" aria-label="打开所选应用" data-i="up"></button></div></div>
+<p class="state">先选一个应用，或让 AetherHub 帮你推荐。确认费用后才会运行。</p></div></div></main></div>
+<script src="parts.js"></script><script>const ex=[['新品上架文案','活动预告','短视频口播稿'],['商品标题优化','卖点整理','直播开场白'],['渠道销售对比','按月汇总'],['从资料里找答案','会议纪要整理']],cats=[...document.querySelectorAll('.cats button')],box=document.getElementById('ex'),list=document.getElementById('list');const open=i=>{const same=cats[i].getAttribute('aria-expanded')==='true';cats.forEach((c,j)=>c.setAttribute('aria-expanded',j===i&&!same));box.classList.toggle('open',!same);if(!same){list.innerHTML=ex[i].map(t=>`<button>${t}</button>`).join('');list.querySelectorAll('button').forEach(b=>b.onclick=()=>{ask.value='帮我做一份'+b.textContent+'，商品是 500 mL 户外水杯。';ask.focus();});}};cats.forEach((c,i)=>c.onclick=()=>open(i));if(new URLSearchParams(location.search).has('open'))open(0);</script></body></html>

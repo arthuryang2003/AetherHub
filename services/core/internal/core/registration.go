@@ -24,7 +24,9 @@ var registrationUsername = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{2,31}$`)
 type registeredAccount struct {
 	account
 	CreatedAt, RevokedAt time.Time
-	SelfRegistered       bool `json:",omitempty"`
+	SelfRegistered       bool  `json:",omitempty"`
+	EmailInviteAccepted  bool  `json:"email_invite_accepted,omitempty"`
+	CredentialVersion    int64 `json:"credential_version,omitempty"`
 }
 
 func loadWalletAccess(a *accountSet, public bool) (*walletConfig, bool, error) {
@@ -47,7 +49,7 @@ func loadWalletAccess(a *accountSet, public bool) (*walletConfig, bool, error) {
 	return &walletConfig{owner: owner}, enabled == "1", nil
 }
 func (a *API) registrationOpen() bool {
-	return a.RegistrationEnabled && a.Wallet != nil && a.PublicBearer && a.PrivateAccounts != nil
+	return !a.emailMode() && a.RegistrationEnabled && a.Wallet != nil && a.PublicBearer && a.PrivateAccounts != nil
 }
 func registrationDenied() error {
 	return problem(400, "registration_unavailable_or_invalid", "Registration cannot be completed with the provided information")
@@ -58,6 +60,10 @@ func registrationRateLimited(c *gin.Context, seconds int) {
 }
 
 func (a *API) register(c *gin.Context) {
+	if a.emailMode() {
+		respondError(c, missing())
+		return
+	}
 	if !a.registrationOpen() && !a.publicRegistrationOpen() {
 		respondError(c, registrationDenied())
 		return
@@ -185,9 +191,7 @@ func (a *API) register(c *gin.Context) {
 		record := registeredAccount{account: account{Username: username, Tenant: id, Name: username, PasswordHash: string(password)}, CreatedAt: at, SelfRegistered: self}
 		s.Registered[username] = record
 		if !self {
-			inv := s.WalletCodes[codeKey]
-			inv.UsedAt, inv.UsedBy, inv.UsedTenant = at, username, id
-			s.WalletCodes[codeKey] = inv
+			consumeSignupInvite(s, codeKey, username, id, at)
 		}
 		s.Ledger = append(s.Ledger, Ledger{Tenant: id, Type: "credit", Amount: registrationPoints, At: at})
 		return nil
@@ -208,7 +212,13 @@ func (a *API) registrationNameAvailable(s *State, user string) bool {
 }
 func (a *API) validSignupInvite(s *State, codeKey string, at time.Time) bool {
 	invite, ok := s.WalletCodes[codeKey]
-	return ok && invite.Kind == walletCodeInvite && invite.IssuedBy == a.Wallet.owner && invite.UsedAt.IsZero() && at.Before(invite.ExpiresAt)
+	return ok && a.Wallet != nil && invite.Kind == walletCodeInvite && invite.IssuedBy == a.Wallet.owner && invite.UsedAt.IsZero() && at.Before(invite.ExpiresAt)
+}
+
+func consumeSignupInvite(s *State, codeKey, username, tenant string, at time.Time) {
+	invite := s.WalletCodes[codeKey]
+	invite.UsedAt, invite.UsedBy, invite.UsedTenant = at, username, tenant
+	s.WalletCodes[codeKey] = invite
 }
 func (a *API) revokeRegistered(c *gin.Context) {
 	user := c.GetString(usernameKey)
@@ -236,6 +246,9 @@ func (a *API) revokeRegistered(c *gin.Context) {
 		}
 		if entry.RevokedAt.IsZero() {
 			entry.RevokedAt = a.Engine.now()
+			if entry.CredentialVersion > 0 {
+				entry.CredentialVersion++
+			}
 			s.Registered[name] = entry
 		}
 		for k, v := range s.Sessions {
@@ -261,6 +274,10 @@ func (a *API) revokeRegistered(c *gin.Context) {
 	})
 	if e == nil && a.NodesEnabled {
 		a.appSessions().RevokeAccount(memberTenant, c.Param("username"), "account_revoked")
+		if a.emailMode() {
+			id := chatAccountID(memberTenant, c.Param("username"))
+			a.chatRelay.invalidate(func(j *chatRelayJob) bool { return j.cmd.AccountID == id }, chatSignedOut())
+		}
 	}
 	a.nodeExecGate.Unlock()
 	if e != nil {
@@ -277,11 +294,11 @@ func (a *API) activeAccount(s *State, username string) (account, bool) {
 	if entry, ok := a.PrivateAccounts.users[username]; ok {
 		return entry, true
 	}
-	if !a.PublicBearer {
+	if !a.publicAccounts() {
 		return account{}, false
 	}
 	entry, ok := s.Registered[username]
-	return entry.account, ok && entry.RevokedAt.IsZero()
+	return entry.account, ok && entry.RevokedAt.IsZero() && (!a.emailMode() || entry.CredentialVersion > 0)
 }
 func (a *API) authenticateStored(ctx context.Context, username, password string) (account, bool, error) {
 	if a.PrivateAccounts == nil {
@@ -313,6 +330,13 @@ func (a *API) checkStoredActor(c *gin.Context, s *State) error {
 }
 
 func (a *API) validStoredSession(state *State, s Session, at time.Time) bool {
+	if a.emailMode() {
+		entry, ok := a.activeAccount(state, s.Username)
+		return ok && s.Transport == authModeEmailCookie && s.Expires.After(at) && s.AbsoluteExpires != nil &&
+			s.AbsoluteExpires.After(at) && !s.Expires.After(*s.AbsoluteExpires) && entry.Tenant == s.Tenant &&
+			s.CredentialVersion > 0 && a.emailCredentialVersion(state, s.Username) == s.CredentialVersion &&
+			subtle.ConstantTimeCompare([]byte(s.CredentialTag), []byte(credentialTag(entry))) == 1
+	}
 	if a.PrivateAccounts == nil {
 		return a.validSession(s, at)
 	}

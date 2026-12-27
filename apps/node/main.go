@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,13 +14,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+
+	"aetherhub/node/internal/chatbridge"
 )
 
 var namePattern = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,39}$`)
-var errUsage = errors.New("use: aetherhub-node {pair --name NAME | run | status | pause | logout | forget | doctor | selftest | version}")
+var errUsage = errors.New("use: aetherhub-node {pair --name NAME | run [[--cpu-only] [--chat-history] | --storage-only] | status | pause | logout | forget | doctor | selftest | version}")
 
 type deviceStart struct {
 	Secret    string    `json:"device_secret"`
@@ -33,11 +38,61 @@ type devicePoll struct {
 }
 
 type heartbeat struct {
-	ID        string    `json:"node_id"`
-	Status    string    `json:"status"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Interval  int       `json:"heartbeat_interval_seconds"`
+	ID          string    `json:"node_id"`
+	Status      string    `json:"status"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Interval    int       `json:"heartbeat_interval_seconds"`
+	AccountID   string    `json:"account_id,omitempty"`
+	ChatPrimary *bool     `json:"chat_primary,omitempty"`
 }
+
+// Decode chat binding fields by exact name and type. A malformed binding
+// must never authorize storage even if the device heartbeat itself is valid.
+func (h *heartbeat) UnmarshalJSON(raw []byte) error {
+	type deviceHeartbeat struct {
+		ID        string    `json:"node_id"`
+		Status    string    `json:"status"`
+		ExpiresAt time.Time `json:"expires_at"`
+		Interval  int       `json:"heartbeat_interval_seconds"`
+	}
+	var device deviceHeartbeat
+	if err := json.Unmarshal(raw, &device); err != nil {
+		return err
+	}
+	*h = heartbeat{ID: device.ID, Status: device.Status, ExpiresAt: device.ExpiresAt, Interval: device.Interval}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		name, ok := token.(string)
+		if !ok || seen[strings.ToLower(name)] {
+			return errClosed
+		}
+		seen[strings.ToLower(name)] = true
+		var value json.RawMessage
+		if err = decoder.Decode(&value); err != nil {
+			return err
+		}
+		switch name {
+		case "account_id":
+			if json.Unmarshal(value, &h.AccountID) != nil {
+				h.AccountID = ""
+			}
+		case "chat_primary":
+			if json.Unmarshal(value, &h.ChatPrimary) != nil {
+				h.ChatPrimary = nil
+			}
+		}
+	}
+	return nil
+}
+
 type leaseState struct {
 	ID       string    `json:"task_id"`
 	Status   string    `json:"status"`
@@ -64,13 +119,29 @@ func performPair(ctx context.Context, api *apiClient, out io.Writer, dir, name s
 		fmt.Fprintln(out, "This device code expires soon. Do not share it:", code)
 	})
 	if err == nil {
-		fmt.Fprintln(out, "Paired. Run `aetherhub-node run` to accept only the listed CPU tasks.")
+		fmt.Fprintln(out, "Paired. Run `aetherhub-node run` when you are ready to go online.")
 	}
 	return err
 }
 
+// PairingPrompt contains the only pairing response fields exposed to the UI.
+type PairingPrompt struct {
+	UserCode      string
+	ExpiresAt     time.Time
+	LocalDeadline time.Time
+}
+
 func pairWithCode(ctx context.Context, api *apiClient, dir, name, clientVersion string, showCode func(string)) error {
-	if showCode == nil || runtime.GOARCH != "amd64" || (runtime.GOOS != "windows" && runtime.GOOS != "linux") || len(name) > 80 || !namePattern.MatchString(name) {
+	if showCode == nil {
+		return errUsage
+	}
+	return pairWithPrompt(ctx, api, dir, name, clientVersion, func(prompt PairingPrompt) {
+		showCode(prompt.UserCode)
+	})
+}
+
+func pairWithPrompt(ctx context.Context, api *apiClient, dir, name, clientVersion string, showPrompt func(PairingPrompt)) error {
+	if showPrompt == nil || runtime.GOARCH != "amd64" || (runtime.GOOS != "windows" && runtime.GOOS != "linux") || len(name) > 80 || !namePattern.MatchString(name) {
 		return errUsage
 	}
 	if _, e := os.Lstat(filepath.Join(dir, credName)); !os.IsNotExist(e) {
@@ -92,18 +163,23 @@ func pairWithCode(ctx context.Context, api *apiClient, dir, name, clientVersion 
 	if ctx.Err() != nil {
 		return errors.New("pairing stopped; verify any approved device in My Nodes")
 	}
-	showCode(begin.UserCode)
 	localDeadline := begin.ExpiresAt
 	if x := stamp.Add(5 * time.Minute); x.Before(localDeadline) {
 		localDeadline = x
 	}
 	local, cancel := context.WithDeadline(ctx, localDeadline)
 	defer cancel()
-	for wait(local, 5*time.Second) {
+	if local.Err() == nil {
+		showPrompt(PairingPrompt{begin.UserCode, begin.ExpiresAt, localDeadline})
+	}
+	for wait(local, 5*time.Second) && local.Err() == nil {
 		var p devicePoll
 		status, e = api.post(local, "/api/node/device/poll", "", map[string]string{"device_secret": begin.Secret}, &p)
 		if e != nil {
 			return errors.New("pairing poll unconfirmed; check My Nodes and revoke any unexpected approval before trying again")
+		}
+		if local.Err() != nil {
+			break
 		}
 		if status == http.StatusTooManyRequests {
 			continue
@@ -141,7 +217,7 @@ func action(ctx context.Context, api *apiClient, c credential, path string) erro
 	return nil
 }
 
-func runTask(ctx context.Context, api *apiClient, c credential) error {
+func runTask(ctx context.Context, api *apiClient, c credential, out io.Writer) error {
 	var t taskClaim
 	st, e := api.post(ctx, "/api/node/task/claim", c.Token, struct{}{}, &t)
 	if e != nil {
@@ -157,6 +233,7 @@ func runTask(ctx context.Context, api *apiClient, c credential) error {
 	if !taskID.MatchString(t.ID) || !taskLease.MatchString(t.Lease) || !t.Deadline.After(now) || t.Deadline.After(now.Add(31*time.Second)) {
 		return errUnconfirmed
 	}
+	fmt.Fprintln(out, "CPU task claimed:", t.ID)
 	local, cancel := context.WithDeadline(ctx, t.Deadline)
 	defer cancel()
 	path := "/api/node/task/" + t.ID
@@ -196,12 +273,16 @@ func runTask(ctx context.Context, api *apiClient, c credential) error {
 		(result.Outcome == "succeeded" && ack.Status != "SUCCEEDED") || (result.Outcome == "failed" && ack.Status != "RECONCILING") {
 		return errUnconfirmed
 	}
+	fmt.Fprintln(out, "CPU task receipt:", ack.ID, ack.Status)
 	return nil
 }
 
 var errNodePaused = errors.New("node paused by owner")
 
-func runNode(ctx context.Context, api *apiClient, c credential, out io.Writer) error {
+func runNode(ctx context.Context, api *apiClient, c credential, out io.Writer, host *chatHost, storageOnly bool, dir string) error {
+	if storageOnly {
+		return runNodeWithHost(ctx, api, c, out, "", nil, false, false, true, host, dir)
+	}
 	path, e := sidecarPath()
 	if e == nil {
 		e = probeMedia(ctx, path)
@@ -215,7 +296,10 @@ func runNode(ctx context.Context, api *apiClient, c credential, out io.Writer) e
 	} else {
 		path = ""
 	}
-	return runNodeWithCapabilities(ctx, api, c, out, path, capabilities)
+	if host == nil {
+		return runNodeWithCapabilities(ctx, api, c, out, path, capabilities)
+	}
+	return runNodeWithHost(ctx, api, c, out, path, capabilities, false, false, false, host, dir)
 }
 
 func runNodeWithCapabilities(ctx context.Context, api *apiClient, c credential, out io.Writer, path string, capabilities []string) error {
@@ -227,18 +311,48 @@ func runNodeMode(ctx context.Context, api *apiClient, c credential, out io.Write
 }
 
 func runNodeProfile(ctx context.Context, api *apiClient, c credential, out io.Writer, path string, capabilities []string, base, gpuOnly bool) error {
-	if gpuOnly && (base || path == "" || len(capabilities) != 1 || capabilities[0] != gpuCapability) {
+	return runNodeWithHost(ctx, api, c, out, path, capabilities, base, gpuOnly, false, nil, "")
+}
+
+func runNodeWithHost(ctx context.Context, api *apiClient, c credential, out io.Writer, path string, capabilities []string, base, gpuOnly, storageOnly bool, host *chatHost, dir string) error {
+	if gpuOnly && (base || storageOnly || path == "" || !slices.Equal(capabilities, []string{gpuCapability})) {
 		return errMedia
 	}
 	if base {
-		path, capabilities = "", append([]string(nil), kinds...)
+		path, capabilities = "", kinds
 	}
-	if err := action(ctx, api, c, "resume"); err != nil {
+	if storageOnly {
+		path, capabilities = "", nil
+		if host == nil {
+			return errChatAction
+		}
+	}
+	if api.startErr != nil {
+		return api.startErr
+	}
+	runCtx, stopRun := context.WithDeadline(ctx, c.ExpiresAt)
+	defer stopRun()
+	if runCtx.Err() != nil {
+		return errCredential
+	}
+	var chat *chatRun
+	if host != nil {
+		var err error
+		chat, err = host.begin(runCtx, c, dir)
+		if err != nil {
+			return err
+		}
+		defer chat.end()
+		if enabled, _ := chat.consent(); storageOnly && !enabled {
+			return errChatAction
+		}
+	}
+	if err := action(runCtx, api, c, "resume"); err != nil {
 		return err
 	}
-	if path == "" && !base {
+	if path == "" && !base && !storageOnly {
 		fmt.Fprintln(out, "LiveTalking CUDA unavailable: local sidecar probe did not pass. Only separate CPU chores are offered (no GPU fallback).")
-	} else if !base && !gpuOnly {
+	} else if !base && !gpuOnly && !storageOnly {
 		fmt.Fprintln(out, "LiveTalking CUDA verified locally. GPU work requires your authorized application session.")
 	}
 	if !base && !gpuOnly {
@@ -250,12 +364,25 @@ func runNodeProfile(ctx context.Context, api *apiClient, c credential, out io.Wr
 			return nil
 		}
 		var result heartbeat
+		var offered bool
+		var epoch uint64
+		caps := append([]string{}, capabilities...)
+		if chat != nil {
+			offered, epoch = chat.consent()
+			if offered {
+				caps = append(caps, chatbridge.Capability)
+			}
+		}
 		t := time.Now()
-		s, e := api.post(local, "/api/node/heartbeat", c.Token, map[string][]string{"capabilities": capabilities}, &result)
+		s, e := api.post(local, "/api/node/heartbeat", c.Token, map[string][]string{"capabilities": caps}, &result)
+		valid := local.Err() == nil && s == http.StatusOK && result.Interval == int(nodeBeatInterval/time.Second) && result.ID == c.NodeID && result.ExpiresAt.Equal(c.ExpiresAt)
+		if chat != nil && (e != nil || !valid || result.Status != "online") {
+			chat.invalidate()
+		}
 		if e != nil {
 			return e
 		}
-		if s != http.StatusOK || result.Interval != 15 || result.ID != c.NodeID || !result.ExpiresAt.Equal(c.ExpiresAt) {
+		if !valid {
 			return errClosed
 		}
 		if result.Status == "paused" {
@@ -264,31 +391,41 @@ func runNodeProfile(ctx context.Context, api *apiClient, c credential, out io.Wr
 		if result.Status != "online" {
 			return errClosed
 		}
+		if chat != nil {
+			chat.heartbeat(result, t, offered, epoch)
+		}
 		if nextBeat.IsZero() {
-			if base {
+			if storageOnly {
+				fmt.Fprintln(out, "Running: chat storage mode; waiting for main computer authorization.")
+			} else if base && offered {
+				fmt.Fprintln(out, "Running: fixed CPU tasks with chat storage enabled.")
+			} else if base {
 				fmt.Fprintln(out, "Running: fixed CPU tasks only. No GPU or telemetry transmission.")
 			} else if gpuOnly {
 				fmt.Fprintln(out, guiCUDAOnlineLine)
 			}
 		}
-		nextBeat = t.Add(15 * time.Second)
+		nextBeat = t.Add(nodeBeatInterval)
 		return nil
 	}
-	for ctx.Err() == nil && c.ExpiresAt.After(time.Now()) {
-		e := beat(ctx)
-		if e == nil {
+	for runCtx.Err() == nil {
+		e := beat(runCtx)
+		if e == nil && !storageOnly {
 			claimed := false
 			if !base {
-				claimed, e = claimMedia(ctx, api, c, path, beat, out)
+				claimed, e = claimMedia(runCtx, api, c, path, beat, out)
 			}
 			if !gpuOnly && !claimed && e == nil {
-				e = runTask(ctx, api, c)
+				e = runTask(runCtx, api, c, out)
 			}
 		}
 		if errors.Is(e, errMediaUncertain) {
 			return e
 		}
 		if errors.Is(e, errNodePaused) {
+			if chat != nil {
+				chat.paused(true)
+			}
 			if base || gpuOnly {
 				fmt.Fprintln(out, "Paused by account; local worker stopped.")
 			} else {
@@ -297,20 +434,26 @@ func runNodeProfile(ctx context.Context, api *apiClient, c credential, out io.Wr
 			return nil
 		}
 		if e != nil {
-			if ctx.Err() != nil {
+			if runCtx.Err() != nil {
 				break
 			}
 			return e
 		}
-		if !wait(ctx, 5*time.Second) {
+		if !wait(runCtx, 5*time.Second) {
 			break
 		}
 	}
 	if ctx.Err() != nil {
+		if chat != nil {
+			chat.paused(false)
+		}
 		stop, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		if e := action(stop, api, c, "pause"); e != nil {
 			return errors.New("stopped locally; server pause unconfirmed, verify the node in My Nodes")
+		}
+		if chat != nil {
+			chat.paused(true)
 		}
 		if base || gpuOnly {
 			fmt.Fprintln(out, "Stopped locally and server pause confirmed.")
@@ -391,9 +534,34 @@ func cli(ctx context.Context, args []string, out io.Writer) error {
 		if e != nil {
 			return e
 		}
+		lock, e := localNodeLock(dir)
+		if e != nil {
+			return errCredential
+		}
+		defer lock.Close()
 		return performPair(ctx, newAPI(), out, dir, *name)
 	}
-	if len(args) != 1 {
+	var host *chatHost
+	var cpuOnly, storageOnly, chatHistory bool
+	if args[0] == "run" {
+		seen := make(map[string]bool, len(args)-1)
+		for _, arg := range args[1:] {
+			if seen[arg] || (arg != "--cpu-only" && arg != "--chat-history" && arg != "--storage-only") {
+				return errUsage
+			}
+			seen[arg] = true
+		}
+		cpuOnly, storageOnly, chatHistory = seen["--cpu-only"], seen["--storage-only"], seen["--chat-history"]
+		if storageOnly && len(seen) != 1 {
+			return errUsage
+		}
+		if storageOnly || chatHistory {
+			host = newChatHost()
+			if err := host.SetChatEnabled(ctx, true); err != nil {
+				return err
+			}
+		}
+	} else if len(args) != 1 {
 		return errUsage
 	}
 	switch args[0] {
@@ -410,7 +578,7 @@ func cli(ctx context.Context, args []string, out io.Writer) error {
 	if e != nil {
 		return e
 	}
-	if args[0] == "doctor" || args[0] == "run" {
+	if args[0] == "doctor" || args[0] == "run" || args[0] == "logout" || args[0] == "forget" {
 		lock, e := localNodeLock(dir)
 		if e != nil {
 			return errors.New("another local node or GPU probe may be active; stop it before continuing")
@@ -445,7 +613,11 @@ func cli(ctx context.Context, args []string, out io.Writer) error {
 	}
 	api := newAPI()
 	if args[0] == "run" {
-		return runNode(ctx, api, c, out)
+		if cpuOnly {
+			fmt.Fprintln(out, "Running in the foreground; Ctrl+C requests pause. No incoming connections.")
+			return runNodeWithHost(ctx, api, c, out, "", nil, true, false, false, host, dir)
+		}
+		return runNode(ctx, api, c, out, host, storageOnly, dir)
 	}
 	if e = action(ctx, api, c, args[0]); e != nil {
 		return e

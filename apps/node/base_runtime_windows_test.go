@@ -74,10 +74,7 @@ func TestBaseCPUOnlyNetworkLifecycle(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			api := baseAPI()
-			if api.http.Transport.(*http.Transport).Proxy != nil {
-				t.Fatal("base GUI accepted ambient proxy")
-			}
+			api := fixtureAPI()
 			c := testCred()
 			var requested []string
 			api.http.Transport = fixtureHTTP(func(r *http.Request) (*http.Response, error) {
@@ -104,7 +101,7 @@ func TestBaseCPUOnlyNetworkLifecycle(t *testing.T) {
 					if mode == "paused" {
 						status = "paused"
 					}
-					ack, _ := json.Marshal(heartbeat{c.NodeID, status, c.ExpiresAt, 15})
+					ack, _ := json.Marshal(heartbeat{ID: c.NodeID, Status: status, ExpiresAt: c.ExpiresAt, Interval: 15})
 					return mockResp(http.StatusOK, string(ack)), nil
 				case "/api/node/task/claim":
 					if mode == "local stop" {
@@ -170,11 +167,93 @@ func TestBaseLifecycleLockAndOfflineStatus(t *testing.T) {
 		t.Fatal("released lifetime lock was not reusable")
 	}
 	defer lock.Close()
-	dir, err := privateDirNamed(guiProfileDirectory)
+	dir, err := privateDirNamed(endpointDirectory(guiProfileDirectory))
 	if err != nil || saveCredential(dir, testCred()) != nil {
 		t.Fatal("fixture credential was not saved")
 	}
 	if status, err := guiLocalStatus(); err != nil || status != "paired" {
 		t.Fatal("valid DPAPI local token was not recognized")
+	}
+}
+
+func TestBaseFixedTaskReceiptsAndCancellation(t *testing.T) {
+	for _, trial := range []struct {
+		name, kind, leaseStatus string
+		mismatch                bool
+	}{
+		{name: "Chinese summary", kind: kindSummary, leaseStatus: "LEASED"},
+		{name: "fixed render", kind: kindRender, leaseStatus: "LEASED"},
+		{name: "canceled lease before local execution", kind: kindSummary, leaseStatus: "RECONCILING"},
+		{name: "reject different receipt ID", kind: kindRender, leaseStatus: "LEASED", mismatch: true},
+	} {
+		t.Run(trial.name, func(t *testing.T) {
+			api, cred := fixtureAPI(), testCred()
+			input, seed := "安排评审会议。整理数据并核对合计。", 7
+			id := "ntask_" + strings.Repeat("a", 48)
+			lease := "nlease_" + strings.Repeat("b", 48)
+			claim := taskClaim{ID: id, Lease: lease, Kind: trial.kind, Deadline: time.Now().UTC().Add(20 * time.Second)}
+			if trial.kind == kindSummary {
+				claim.Text = &input
+			} else {
+				claim.Seed = &seed
+			}
+			jsonResponse := func(value any) *http.Response {
+				body, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return mockResp(http.StatusOK, string(body))
+			}
+			path := "/api/node/task/" + id
+			var calls []string
+			api.http.Transport = fixtureHTTP(func(r *http.Request) (*http.Response, error) {
+				calls = append(calls, r.Method+" "+r.URL.Path)
+				if r.Header.Get("Authorization") != "Bearer "+cred.Token {
+					t.Fatal("missing scoped device credential")
+				}
+				if r.URL.Path != "/api/node/task/claim" && r.Header.Get("Node-Lease") != lease {
+					t.Fatal("task ID or lease changed before completion")
+				}
+				switch r.URL.Path {
+				case "/api/node/task/claim":
+					return jsonResponse(claim), nil
+				case path:
+					return jsonResponse(leaseState{ID: id, Deadline: claim.Deadline, Status: trial.leaseStatus}), nil
+				case path + "/complete":
+					var got taskResult
+					want, err := execute(r.Context(), claim)
+					if err != nil || json.NewDecoder(r.Body).Decode(&got) != nil || want.Outcome != "succeeded" || got != want {
+						t.Fatal("incorrect fixed task output")
+					}
+					ackID := id
+					if trial.mismatch {
+						ackID = "ntask_" + strings.Repeat("c", 48)
+					}
+					return jsonResponse(leaseState{ID: ackID, Status: "SUCCEEDED"}), nil
+				default:
+					t.Fatal("unexpected fixed task path")
+					return nil, errClosed
+				}
+			})
+			var output bytes.Buffer
+			err := runTask(context.Background(), api, cred, &output)
+			if (trial.mismatch && !errors.Is(err, errUnconfirmed)) || (!trial.mismatch && err != nil) {
+				t.Fatalf("unexpected task outcome: %v", err)
+			}
+			wantCalls := []string{"POST /api/node/task/claim", "GET " + path}
+			if trial.leaseStatus == "LEASED" {
+				wantCalls = append(wantCalls, "POST "+path+"/complete")
+			}
+			if !reflect.DeepEqual(calls, wantCalls) {
+				t.Fatalf("inconsistent task path or work after cancellation: %v", calls)
+			}
+			wantOutput := "CPU task claimed: " + id + "\n"
+			if trial.leaseStatus == "LEASED" && !trial.mismatch {
+				wantOutput += "CPU task receipt: " + id + " SUCCEEDED\n"
+			}
+			if output.String() != wantOutput {
+				t.Fatal("console must report only the claim and confirmed receipt IDs")
+			}
+		})
 	}
 }

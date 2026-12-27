@@ -1,0 +1,24 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>下载中心样稿 · AetherHub</title>
+<link rel="stylesheet" href="../../app/brand.css"><link rel="stylesheet" href="base.css"><link rel="stylesheet" href="desktop.css"><style>
+body{background:var(--ah-site)}header{height:64px;max-width:1472px;margin:auto;padding:0 32px;display:flex;align-items:center;justify-content:space-between}
+.top{max-width:1160px;margin:auto;padding:64px 32px 0;display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:72px;align-items:center;min-height:calc(100dvh - 64px);padding-bottom:64px}
+h1{font-size:clamp(38px,4.400vw,60px);line-height:1.14;letter-spacing:-.035em;font-weight:680}.lead{font-size:18px;color:#c2c2c8;margin-top:18px;max-width:30em}
+.get{margin-top:34px}.get .btn{height:52px;padding:0 26px;font-size:16px}.facts{margin-top:14px;color:var(--ah-muted);font-size:14px}
+.risk{margin-top:22px;max-width:460px;padding:14px 16px;border-radius:14px;background:rgba(255,192,105,.09);color:#ffd9a3;font-size:14px}.none{color:var(--ah-muted);max-width:30em}
+.meter{width:min(100%,420px);height:6px;border-radius:6px;background:#2b2b2b;overflow:hidden;margin-top:12px}.meter i{display:block;height:100%;width:62%;background:var(--ah-accent)}
+.stage{position:relative;justify-self:center}.stage::before{content:'';position:absolute;inset:-60px -90px;background:radial-gradient(closest-side,rgba(208,255,0,.13),transparent);z-index:-1}
+.steps{max-width:1160px;margin:20px auto 0;padding:0 32px;display:grid;grid-template-columns:repeat(3,1fr);gap:40px}.steps b{font-size:19px;font-weight:630;display:block}.steps li{border-top:1px solid var(--ah-line-hi);padding-top:20px}.steps span{font:600 14px var(--ah-mono);color:var(--ah-accent)}.steps p{color:var(--ah-muted);margin-top:6px}
+.more{max-width:1160px;margin:64px auto 90px;padding:0 32px}details{border-top:1px solid var(--ah-line);padding:18px 0}details:last-child{border-bottom:1px solid var(--ah-line)}summary{cursor:pointer;font-weight:570}details p{color:var(--ah-muted);margin-top:8px;max-width:70ch}code{font:13px var(--ah-mono);overflow-wrap:anywhere}
+[data-state]{display:none}
+@media(max-width:1000px){.top{grid-template-columns:minmax(0,1fr);padding-top:44px;gap:56px}.steps{grid-template-columns:1fr;gap:24px}}
+@media(max-width:767px){header,.top,.steps,.more{padding-inline:16px}.stage{zoom:.85}}
+</style></head><body><header><a href="home.html" data-logo aria-label="AetherHub 首页"></a><a href="#" class="btn small quiet">登录</a></header>
+<main><section class="top"><div><h1>连接你的电脑</h1><p class="lead">让自己的显卡运行 AI 应用。安装后输入一次配对码，就能在网页里使用这台电脑。</p>
+<div class="get" data-state="test"><a class="btn primary" href="#"><span data-i="down"></span>下载 Windows 客户端</a><p class="facts">Windows x64，版本与大小读取自发布清单</p><p class="risk">这是未签名的测试版，Windows 可能会提示风险。如果系统或公司策略阻止安装，请停止，不要关闭系统保护。</p></div>
+<div class="get" data-state="none"><p class="none">还没有可以下载的安装包。通过审核后会出现在这里，网页里的文案、表格和对话功能不受影响。</p><p style="margin-top:20px"><a class="btn quiet" href="new-task.html">先从网页任务开始</a></p></div>
+<div class="get" data-state="loading"><p>正在下载，已完成 62%</p><div class="meter" role="progressbar" aria-valuenow="62" aria-valuemin="0" aria-valuemax="100" aria-label="下载进度"><i></i></div><p class="facts">完成后会核对文件完整性，核对不通过不会保存。</p></div>
+<div class="get" data-state="done"><p style="font-size:17px">安装包已校验，请在浏览器的下载记录中打开它。</p><p class="facts">安装后启动 AetherHub，输入配对码继续。</p><p style="margin-top:20px"><a class="btn primary" href="#">我有配对码</a></p></div></div>
+<div class="stage"><div id="client"></div></div></section>
+<ol class="steps"><li><span>1</span><b>安装</b><p>打开下载好的安装程序，阅读条款后安装。不需要管理员权限。</p></li><li><span>2</span><b>授权</b><p>客户端会显示配对码。在网页里核对设备名称，再确认授权。</p></li><li><span>3</span><b>使用</b><p>环境检测通过后点「开始运行」，回到原来的任务继续。</p></li></ol>
+<section class="more"><details><summary>系统要求</summary><p>Windows 10 或 11，64 位。运行数字人需要 NVIDIA 显卡，并在客户端里通过环境检测。</p></details><details><summary>核对安装包</summary><p>SHA-256 和协议版本在这里显示：<code>读取自发布清单</code></p></details><details><summary>配对码过期了怎么办</summary><p>在客户端点「获取新配对码」。旧码会立即失效。</p></details></section></main>
+<script src="parts.js"></script><script src="desktop-spec.js"></script><script src="desktop.js"></script><script>const s=new URLSearchParams(location.search).get('state')||'test';document.querySelectorAll('[data-state]').forEach(e=>e.style.display=e.dataset.state===s?'block':'none');renderWindow(document.getElementById('client'),DESKTOP_SPEC.windows.pairing);</script></body></html>

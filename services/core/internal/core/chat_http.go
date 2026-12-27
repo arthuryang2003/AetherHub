@@ -272,7 +272,7 @@ func (a *API) chatSend(c *gin.Context) {
 		if available < modelBudgetMinimum {
 			return problem(409, "insufficient_balance", "At least eight preview points are required")
 		}
-		r := Run{ID: id, Tenant: t.Tenant, InstanceID: t.ID, AppID: chatApp, Version: "1", Mode: in.Provider, Status: pending, Budget: modelBudgetMinimum, Permissions: []string{"model"}, CreatedAt: at, UpdatedAt: at, ProviderModel: p.model, ProviderActor: t.Owner, PublicProviderRun: a.PublicBearer, ChatID: t.ID}
+		r := Run{ID: id, Tenant: t.Tenant, InstanceID: t.ID, AppID: chatApp, Version: "1", Mode: in.Provider, Status: pending, Budget: modelBudgetMinimum, Permissions: []string{"model"}, CreatedAt: at, UpdatedAt: at, ProviderModel: p.model, ProviderActor: t.Owner, PublicProviderRun: a.publicAccounts(), ChatID: t.ID}
 		if len(t.Turns) == 0 && t.Title == "新对话" {
 			title := []rune(strings.Join(strings.Fields(in.Text), " "))
 			if len(title) > 36 {

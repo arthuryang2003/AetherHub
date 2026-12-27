@@ -211,7 +211,7 @@ func TestCUDACredentialProfileIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gpu, err := privateDirNamed(guiProfileDirectory)
+	gpu, err := privateDirNamed(endpointDirectory(guiProfileDirectory))
 	if err != nil || cpu == gpu {
 		t.Fatal("distinct credential directories required", err)
 	}

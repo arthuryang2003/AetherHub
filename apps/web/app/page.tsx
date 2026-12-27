@@ -2,7 +2,9 @@
 
 import {Activity, ArrowLeft, ArrowRight, Boxes, CircleStop, Code2, FileClock, GitBranch, LayoutGrid, LogIn, LogOut, Menu, MessageCircle, Orbit, Shield, SlidersHorizontal, UserRound, Wallet, X} from 'lucide-react';
 import {FormEvent,useCallback,useEffect,useRef,useState} from 'react';
-import {Analysis,api,ApiError,App,bearerSession,body,Capabilities,errorText,esc,Instance,isFinal,Ledger,LiveTrialStatus,Log,loginSession,MODE_TEXT,newerRun,Provider,publicBearerMode,Recommendation,Run,Runtime,Session,STATUS_TEXT,stopRun,trialRun,units,watchTrial,when} from './api-client';
+import {Analysis,api,ApiError,App,bearerSession,body,Capabilities,errorText,esc,Instance,isFinal,Ledger,LiveTrialStatus,Log,loginSession,MODE_TEXT,newerRun,Provider,publicBearerMode,LegacyRecommendation,Run,Runtime,Session,STATUS_TEXT,stopRun,trialRun,units,watchTrial,when} from './api-client';
+import {emailCookieMode} from './auth-mode';
+import {V2Home} from './v2-home';
 import {watchSnapshots} from './snapshots';
 import {ChatWorkspace} from './chat-workspace';
 import {AccountRegistration} from './invite-registration';
@@ -34,7 +36,11 @@ function Login({dismiss,success,demo,registration,publicRegistration,openRegistr
   return <div className="modal-backdrop" onClick={()=>{if(!busy&&!registerBusy)dismiss();}}><section className="modal login-modal" role="dialog" aria-modal="true" aria-labelledby="login-title" onClick={e=>e.stopPropagation()}><div className="modal-top"><span className="brand-icon"><Orbit size={25}/></span><button aria-label="关闭账户窗口" className="icon-button" disabled={busy||registerBusy} onClick={dismiss}><X size={20}/></button></div><div className="eyebrow">AETHERHUB / WORKSPACE</div><h2 id="login-title">{register?(publicRegistration?'注册商户账户':'邀请注册'):'登录商户工作区'}</h2>{register?<AccountRegistration inviteEnabled={registration} selfSignup={publicRegistration} busyChanged={setRegisterBusy} back={()=>setRegister(false)} success={name=>{setUsername(name);setRegister(false);setRegistered(true);}}/>:<>{registered&&<p className="green-text" role="status">账户已创建。请输入新设置的密码登录。</p>}<p>{demo?'选择一个隔离演示账户，体验实例、运行与费用记录。':'使用你的商户账号登录；访客仍可浏览应用及本地演示。'}</p>{demo&&<div className="demo-choices">{accounts.map(account=><button key={account.username} type="button" className={`demo-choice ${account.username===username?'selected':''}`} onClick={()=>{setUsername(account.username);setPassword(account.password);setError('');}} disabled={busy}><span>{account.initial}</span>{account.name}<ArrowRight size={15}/></button>)}</div>}<form onSubmit={submit}><label>账号<input value={username} autoComplete="username" onChange={e=>setUsername(e.target.value)} required/></label><label>密码<input value={password} type="password" autoComplete="current-password" onChange={e=>setPassword(e.target.value)} required/></label>{error&&<p className="error-text" role="alert">{error}</p>}<button type="submit" className="button primary full" disabled={busy}>{busy?'正在登录…':'登录工作区'} <ArrowRight size={16}/></button></form>{(registration||publicRegistration)&&<button type="button" className="button outline full" disabled={busy} onClick={()=>{setPassword('');setError('');setRegistered(false);setRegister(true);}}>{publicRegistration?'创建账户':'有邀请码？注册账户'} <ArrowRight size={15}/></button>}<div className="modal-foot"><Shield size={14}/> {demo?'本地演示账号 · 不是生产账户':publicBearerMode?'会话仅保留在此页面 · 刷新页面需重新登录':'内部试用 · 短信和邮箱验证码未开放'}</div></>}</section></div>;
 }
 
-export default function Home(){
+export default function Home() {
+  return emailCookieMode ? <V2Home/> : <LegacyHome/>;
+}
+
+function LegacyHome(){
   const [screen,setScreen]=useState<Screen>('market');
   const [pairFirst,setPairFirst]=useState(false);
   useEffect(()=>{if(new URLSearchParams(window.location.search).get('node')==='pair'){setPairFirst(true);setScreen('nodes');}},[]);
@@ -67,7 +73,7 @@ export default function Home(){
   const [walletUnavailable,setWalletUnavailable]=useState(false);
   const legacyLedger=walletUnavailable||session?.unit!=='points'||session.demo;
   const [listBusy,setListBusy]=useState(false);
-  const [assistant,setAssistant]=useState<{busy:boolean;error:string;result:Recommendation|null}>({busy:false,error:'',result:null});
+  const [assistant,setAssistant]=useState<{busy:boolean;error:string;result:LegacyRecommendation|null}>({busy:false,error:'',result:null});
   const [repo,setRepo]=useState('');const [analysis,setAnalysis]=useState<Analysis|null>(null);const [analyzing,setAnalyzing]=useState(false);const [analysisError,setAnalysisError]=useState('');const [artifactTab,setArtifactTab]=useState<'agent_yaml'|'dockerfile'>('agent_yaml');
   const [detail,setDetail]=useState<Run|null>(null);const [detailOnline,setDetailOnline]=useState(false);const [logs,setLogs]=useState<Log[]>([]);const [detailError,setDetailError]=useState('');const [stopping,setStopping]=useState(false);
   const authPending=useRef<((s:Session)=>void)|null>(null);
@@ -118,8 +124,8 @@ export default function Home(){
   const liveBack=liveReturn&&liveReturn.generation===lifecycle.current&&liveReturn.target===screen&&liveReturn.appId===publicApp?.id?liveReturn.from:null;
   const pickExperience=(experience:Experience)=>{if(!publicApp)return;if(experience==='preview')move('preview');else open(publicApp,null,undefined,undefined,experience);};
   const copySample=()=>{if(publicApp&&!isOwnGpuApp(publicApp))open(publicApp,null,appDetail(publicApp).sample,undefined,'simulate');};
-  const ask=(query:string)=>requireUser(()=>{const generation=lifecycle.current;setAssistant({busy:true,error:'',result:null});api<Recommendation>('/assist/recommend',body({query})).then(result=>{if(lifecycle.current===generation)setAssistant({busy:false,error:'',result});}).catch(error=>{if(lifecycle.current===generation)setAssistant({busy:false,error:errorText(error),result:null});});});
-  const choose=(rec:Recommendation)=>{const app=apps.find(candidate=>candidate.id===rec.app_id);if(!app){setAssistant({busy:false,error:'推荐的应用已不在可用目录。',result:null});return;}open(app,null,rec.prefill);};
+  const ask=(query:string)=>requireUser(()=>{const generation=lifecycle.current;setAssistant({busy:true,error:'',result:null});api<LegacyRecommendation>('/assist/recommend',body({query})).then(result=>{if(lifecycle.current===generation)setAssistant({busy:false,error:'',result});}).catch(error=>{if(lifecycle.current===generation)setAssistant({busy:false,error:errorText(error),result:null});});});
+  const choose=(rec:LegacyRecommendation)=>{const app=apps.find(candidate=>candidate.id===rec.app_id);if(!app){setAssistant({busy:false,error:'推荐的应用已不在可用目录。',result:null});return;}open(app,null,rec.prefill);};
   const loadList=useCallback((next:Screen)=>{
     const generation=lifecycle.current;
     if(!['instances','runs','ledger'].includes(next))return;

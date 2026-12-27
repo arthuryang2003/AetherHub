@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
@@ -16,19 +15,11 @@ import (
 )
 
 func TestLocalTestCUDAOriginAndTLS(t *testing.T) {
-	const wantOrigin = "https://43.142.18.248:18443"
+	const wantOrigin = origin
 	if guiApprovalURL != wantOrigin+"/?node=pair" || verificationURI != guiApprovalURL || guiPairVersion != "0.2.0" {
 		t.Fatal("reviewed approval URL and pairing version must not change")
 	}
-	api := baseAPI()
-	transport := api.http.Transport.(*http.Transport)
-	cfg := transport.TLSClientConfig
-	if transport.Proxy != nil || cfg == nil || cfg.RootCAs != nil || cfg.InsecureSkipVerify || cfg.ServerName != "" || cfg.MinVersion < tls.VersionTLS12 || cfg.VerifyConnection != nil || cfg.VerifyPeerCertificate != nil {
-		t.Fatal("expected direct transport using OS trust and standard host verification")
-	}
-	if api.http.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
-		t.Fatal("GUI allowed an HTTP redirect")
-	}
+	api := fixtureAPI()
 	api.http.Transport = fixtureHTTP(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != wantOrigin+"/api/node/device/start" {
 			t.Fatalf("unexpected GUI API URL %s", r.URL)
@@ -59,7 +50,7 @@ func TestLocalTestCUDAIsolatesCredentialsAndLifecycle(t *testing.T) {
 		t.Fatal("test profile shared the installed lifecycle lock", err)
 	}
 	defer localLock.Close()
-	if filepath.Base(filepath.Dir(localLock.Name())) != "AetherHubNodeCUDALocalTest" {
+	if filepath.Base(filepath.Dir(localLock.Name())) != endpointDirectory("AetherHubNodeCUDALocalTest") {
 		t.Fatal("test lifecycle lock is not in the isolated profile")
 	}
 	other, err := guiAcquireLifetime()
@@ -81,7 +72,7 @@ func TestLocalTestCUDAIsolatesCredentialsAndLifecycle(t *testing.T) {
 	if status, err := guiLocalStatus(); err != nil || status != "unpaired" {
 		t.Fatal("borrowed a credential from another profile", status, err)
 	}
-	local, err := privateDirNamed(guiProfileDirectory)
+	local, err := privateDirNamed(endpointDirectory(guiProfileDirectory))
 	if err != nil || saveCredential(local, testCred()) != nil {
 		t.Fatal("could not prepare the isolated fixture credential", err)
 	}

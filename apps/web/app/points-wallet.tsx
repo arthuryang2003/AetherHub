@@ -2,13 +2,19 @@
 
 import {Gift,RefreshCw,Shield,Wallet} from 'lucide-react';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
-import {api,ApiError,body,esc,points,when} from './api-client';
+import {api,ApiError,body,displayPoints,emailCookieMode,esc,minorPoints,points,when,type PointsPrecision} from './api-client';
 import './points-wallet.css';
 
 const ACTIVITY = {credit:'发放 / 兑换',freeze:'冻结',charge:'扣减',release:'解冻'} as const;
 type Activity = keyof typeof ACTIVITY;
 type Filter = '' | Activity;
-type WalletView = {balance_points:number;available_points:number;held_points:number;unit:'points';can_issue_codes?:boolean;items:{run_id:string;type:Activity;at:string;amount_points:number;unit:'points'}[]};
+type MinorEntry = {run_id:string;type:Activity;at:string;amount_minor:number;unit:'point_minor'};
+type WalletView = {
+  balance_points:number;available_points:number;held_points:number;unit:'points';can_issue_codes?:boolean;
+  precision?:PointsPrecision;
+  items:{run_id:string;type:Activity;at:string;amount_points:number;unit:'points'}[];
+  items_minor?:MinorEntry[];
+};
 type Redemption = {code:string;key:string};
 type IssueKind = 'invite' | 'points';
 type OwnerKind = IssueKind | 'revoke';
@@ -201,15 +207,17 @@ export function PointsWallet({touch,onUnavailable,registrationAvailable=false}:{
   const wallet=loaded?.wallet;
   const busy=redeeming || ownerBusy!==null;
   const locked=busy || loading || !!loadError;
+  const minorEntries=loaded?.filter===filter&&Array.isArray(wallet?.items_minor)?wallet.items_minor:undefined;
   const entries=loaded?.filter===filter?wallet?.items:undefined;
+  const hasEntries=minorEntries?minorEntries.length>0:!!entries?.length;
   return <section className="section-page page-enter points-wallet">
     <div className="eyebrow"><Wallet size={15}/> POINTS WALLET</div>
-    <h1>点数钱包<span>.</span></h1>
-    <p className="muted">点数仅供站内试用，不对应现金，不支持充值、提现或退款。任务解冻只会恢复可用点数。</p>
-    <dl className="points-wallet-balances" aria-label="点数概览">
-      <div className="panel"><dt>可用点数</dt><dd>{points(wallet?.available_points)}</dd></div>
-      <div className="panel"><dt>冻结点数</dt><dd>{points(wallet?.held_points)}</dd></div>
-      <div className="panel"><dt>点数余额</dt><dd>{points(wallet?.balance_points)}</dd></div>
+    <h1>积分与账单<span>.</span></h1>
+    <p className="muted">积分仅供站内平台模型等能力使用，不对应现金，不支持充值、提现或退款。个人 API Key 与普通 CPU 应用不消耗平台积分。</p>
+    <dl className="points-wallet-balances" aria-label="积分概览">
+      <div className="panel"><dt>可用积分</dt><dd>{displayPoints(wallet?.available_points,wallet?.precision?.available_minor)}</dd></div>
+      <div className="panel"><dt>冻结积分</dt><dd>{displayPoints(wallet?.held_points,wallet?.precision?.held_minor)}</dd></div>
+      <div className="panel"><dt>积分余额</dt><dd>{displayPoints(wallet?.balance_points,wallet?.precision?.balance_minor)}</dd></div>
     </dl>
     {loadError&&<p className="error-text" role="status">{loadError}</p>}
     <section className="panel points-wallet-panel" aria-labelledby="wallet-redeem-heading">
@@ -227,18 +235,19 @@ export function PointsWallet({touch,onUnavailable,registrationAvailable=false}:{
         <label>类型<select value={filter} onChange={e=>setFilter(e.target.value as Filter)} disabled={!wallet || busy}><option value="">全部</option>{Object.entries(ACTIVITY).map(([type,label])=><option key={type} value={type}>{label}</option>)}</select></label>
         <button className="button outline" type="button" onClick={()=>refresh(value=>value+1)} disabled={busy || loading}><RefreshCw size={15}/> 刷新流水</button>
       </div></div>
-      {loading?<p className="muted" role="status">正在读取点数流水…</p>:loadError?null:entries?.length?<>
+      {loading?<p className="muted" role="status">正在读取积分流水…</p>:loadError?null:hasEntries?<>
         <p className="muted">最多显示最近 {LIMIT} 条符合条件的记录。</p>
-        <table className="points-wallet-table"><thead><tr><th scope="col">类型</th><th scope="col">点数</th><th scope="col">时间</th></tr></thead><tbody>
-          {entries.map((item,index)=><tr key={`${item.run_id}:${item.type}:${item.at}:${index}`}><td>{ACTIVITY[item.type]||'未知'}</td><td>{points(item.amount_points)}</td><td><time dateTime={item.at}>{when(item.at)}</time></td></tr>)}
+        <table className="points-wallet-table"><thead><tr><th scope="col">类型</th><th scope="col">积分</th><th scope="col">时间</th></tr></thead><tbody>
+          {minorEntries?minorEntries.map((item,index)=><tr key={`${item.run_id}:${item.type}:${item.at}:${index}`}><td>{ACTIVITY[item.type]||'未知'}</td><td>{minorPoints(item.amount_minor)}</td><td><time dateTime={item.at}>{when(item.at)}</time></td></tr>):
+            entries?.map((item,index)=><tr key={`${item.run_id}:${item.type}:${item.at}:${index}`}><td>{ACTIVITY[item.type]||'未知'}</td><td>{points(item.amount_points)}</td><td><time dateTime={item.at}>{when(item.at)}</time></td></tr>)}
         </tbody></table>
-      </>:<p className="muted">暂无符合条件的点数记录。</p>}
+      </>:<p className="muted">暂无符合条件的积分记录。</p>}
     </section>
     {wallet?.can_issue_codes&&<section className="panel points-wallet-panel" aria-labelledby="wallet-owner-heading">
       <h2 id="wallet-owner-heading"><Shield size={18}/> 管理员操作</h2>
       <p className="muted">邀请码和点数兑换码均为一次性，有效期 24 小时。每个代码只在签发成功后显示一次，请仅发送给预定的接收者。</p>
       <div className="points-wallet-owner-grid">
-        {registrationAvailable&&<div className="points-wallet-owner-card"><h3>邀请码</h3><p className="muted">供新用户注册时使用，不可兑换点数。</p><button className="button outline" type="button" onClick={()=>void ownerAction('invite')} disabled={locked || !!issued || !!confirmTarget || !!ownerUnknown.invite}>{ownerBusy==='invite'?'正在签发…':'签发邀请码'}</button></div>}
+        {registrationAvailable&&<div className="points-wallet-owner-card"><h3>邀请码</h3><p className="muted">{emailCookieMode?'仅供一位新用户完成邮箱内测注册。签发后可查看有效期。':'供新用户注册时使用，不可兑换点数。'}</p><button className="button outline" type="button" onClick={()=>void ownerAction('invite')} disabled={locked || !!issued || !!confirmTarget || !!ownerUnknown.invite}>{ownerBusy==='invite'?'正在签发…':'签发邀请码'}</button></div>}
         <form className="points-wallet-owner-card" onSubmit={e=>{e.preventDefault();void ownerAction('points');}}><h3>点数兑换码</h3><label>点数（1–1,000）<input type="number" min={1} max={MAX_POINTS} step={1} value={grant} onChange={e=>setGrant(e.target.value)} required disabled={locked || !!issued || !!confirmTarget || !!ownerUnknown.points}/></label><button className="button outline" disabled={locked || !!issued || !!confirmTarget || !!ownerUnknown.points || !grant}>{ownerBusy==='points'?'正在签发…':'签发点数码'}</button></form>
       </div>
       {issued&&<div className="points-wallet-issued" aria-label="新签发的代码">

@@ -18,6 +18,9 @@ CATALOG = (
 )
 LIVE_TERMS = ("直播", "数字人", "推流", "虚拟主播", "带货", "主播", "livestream", "stream", "avatar")
 COPY_TERMS = ("文案", "脚本", "话术", "标题", "卖点", "海报", "详情页", "种草", "copy", "script")
+COPY_ONLY_TERMS = ("只写", "只要文案", "只生成", "不直播", "不推流", "仅文案", "仅脚本")
+CSV_TERMS = ("csv", "数据体检", "表格统计", "检查表格", "重复行", "缺失值")
+KNOWLEDGE_TERMS = ("知识库", "资料检索", "查手册", "查资料", "原文", "知识检索")
 
 
 def github_path(value: str) -> str:
@@ -71,25 +74,58 @@ def recommend(query: str, catalog: list[dict]) -> dict:
     low = query.lower()
     live = sum(term in low for term in LIVE_TERMS)
     copy = sum(term in low for term in COPY_TERMS)
-    if any(term in low for term in ("只写", "只要文案", "只生成", "不直播", "不推流", "仅文案", "仅脚本")):
+    if any(term in low for term in COPY_ONLY_TERMS):
         preferred = "copywriter"
     elif any(term in low for term in ("数字人", "推流", "虚拟主播", "开播", "试播")) or live > copy:
         preferred = "digital-human"
-    elif any(term in low for term in ("csv", "数据体检", "表格统计", "检查表格", "重复行", "缺失值")):
+    elif any(term in low for term in CSV_TERMS):
         preferred = "csv-insights"
-    elif any(term in low for term in ("知识库", "资料检索", "查手册", "查资料", "原文", "知识检索")):
+    elif any(term in low for term in KNOWLEDGE_TERMS):
         preferred = "knowledge-digest"
     else:
         preferred = "copywriter"
     if not entries:
         raise ValueError("no matching catalog app")
     app_id = preferred if preferred in entries else next(iter(entries))
+    return recommendation_draft(query, entries[app_id], app_id == preferred and bool(live or copy))
+
+
+def recommend_visible(query: str, catalog: list[dict]) -> dict:
+    query = clean_text(query)
+    low = query.lower()
+    live = sum(term in low for term in LIVE_TERMS + ("播报", "开播", "试播"))
+    copy = sum(term in low for term in COPY_TERMS + ("商品介绍", "推广", "product description"))
+    if any(term in low for term in COPY_ONLY_TERMS):
+        live, copy = 0, max(1, copy)
+    scores = {
+        "livetalking": live,
+        "copywriter": copy,
+        "csv-insights": sum(term in low for term in CSV_TERMS),
+        "knowledge-digest": sum(term in low for term in KNOWLEDGE_TERMS),
+    }
+    entries = {entry["id"]: entry for entry in catalog if scores.get(entry["id"], 0) > 0}
+    ranked = sorted(entries, key=lambda app_id: (-scores[app_id], app_id))[:3]
+    candidates = []
+    for app_id in ranked:
+        draft = recommendation_draft(query, entries[app_id], True)
+        del draft["prefill"]["name"]
+        candidates.append(draft)
+    match = "none"
+    if len(candidates) == 1:
+        match = "exact"
+    elif candidates:
+        match = "choices"
+    return {"match": match, "candidates": candidates}
+
+
+def recommendation_draft(query: str, entry: dict, is_match: bool) -> dict:
+    app_id = entry["id"]
     if app_id in {"csv-insights", "knowledge-digest"}:
         reason = {
             "csv-insights": "粘贴 CSV 后检查缺失和重复行，并统计数值列；不会发给外部模型。",
             "knowledge-digest": "按关键词检索本次粘贴的原文，并返回可核对的行号；不生成无出处的答案。",
         }[app_id]
-        name = entries[app_id]["name"]
+        name = entry["name"]
         return {"app_id": app_id, "reason": reason, "prefill": {"name": name, "product": name if app_id == "csv-insights" else "", "script": ""}}
     named_product = re.search(r"(?:商品(?:名称)?|产品(?:名称)?)\s*[:：]\s*([^\n，。；;！？!?、]{1,80})", query)
     quoted_product = re.search(r"[「“『《]([^\n」”』》]{1,50})[」”』》]", query)
@@ -97,12 +133,13 @@ def recommend(query: str, catalog: list[dict]) -> dict:
     described_product = re.search(r"(?:给|为|介绍|卖)([^\n，。；;！？!?、]{1,45}?)(?:写|生成|做|准备|开一场|开场)(?:一段|一套|一个)?(?:直播|文案|带货|口播|种草|话术|详情页|标题|脚本)", query)
     source = named_product or quoted_product or selling_product or described_product
     product = source.group(1).strip() if source else ""
-    live_pick = app_id == "digital-human"
-    is_match = app_id == preferred and (live or copy)
+    live_pick = app_id in {"digital-human", "livetalking"}
     reason = (
         "适合数字人带货和直播演练，可先模拟试播；真实运行仍需在平台确认授权与预算。"
         if live_pick else "适合生成商品标题、卖点和口播草稿，不会开启直播或调用外部账号。"
     )
+    if app_id == "livetalking":
+        reason = "适合用自己的设备进行数字人播报或试播。"
     if not is_match:
         reason = "目前未识别到明确的上架应用需求；先提供一个可查看的选项。" + reason
     fallback_name = "数字人直播工作台" if live_pick else "商品文案助手"

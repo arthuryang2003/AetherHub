@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -137,7 +139,10 @@ func (ModelServiceCredential) LogValue() slog.Value {
 	return slog.StringValue("[redacted model service credential]")
 }
 
-type ModelServiceCipher struct{ aead cipher.AEAD }
+type ModelServiceCipher struct {
+	aead        cipher.AEAD
+	dispatchKey [32]byte
+}
 
 func (*ModelServiceCipher) Format(state fmt.State, _ rune) {
 	_, _ = io.WriteString(state, "[redacted model service cipher]")
@@ -196,7 +201,15 @@ func LoadModelServiceCipher(path string) (*ModelServiceCipher, error) {
 	if err != nil {
 		return nil, errModelServiceKey
 	}
-	return &ModelServiceCipher{aead: aead}, nil
+	derive := hmac.New(sha256.New, key[:])
+	_, _ = derive.Write([]byte("aetherhub:model-dispatch-fingerprint:v1"))
+	return &ModelServiceCipher{aead: aead, dispatchKey: [32]byte(derive.Sum(nil))}, nil
+}
+
+func (c *ModelServiceCipher) dispatchFingerprint(payload []byte) string {
+	mac := hmac.New(sha256.New, c.dispatchKey[:])
+	_, _ = mac.Write(payload)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func modelServiceCredentialAAD(scope ModelServiceScope, serviceID string, revision uint64, target ModelServiceCredentialTarget) []byte {

@@ -1,0 +1,151 @@
+# AetherHub 2.0 Windows 隔离联调
+
+从 AetherHub 仓库根目录执行。启动器复用已有的 Windows PostgreSQL、Mailpit、Caddy、Go 和 Agents 虚拟环境。Go 以已有模块下载缓存为只读离线代理。各环境的构建输出、数据库、邮箱与证书位于 `deploy/.aether/` 下各自的运行根。
+
+| 环境 | HTTPS | 数据与出站 |
+| --- | --- | --- |
+| 普通离线 `-Action up` | `https://127.0.0.2:56443` | `v2-parallel-native`，独立 PG、Mailpit、CPU 模板，模型探测、推理、平台计费均关闭。 |
+| 独立离线检查 `-Action infra` / `-Action verify` | `https://127.0.0.2:58443` | `v2-offline-check`，PG `58432`、SMTP `58425`、Mailpit `58825`、Core `58880`。每次使用新数据，测试结束自动停止。 |
+| 离线模型 `-ModelFixture` | `https://127.0.0.3:57643` | `v2-model-fixture`，PG `57632`、SMTP `57625`、Mailpit `57685`、Core `57680`、Web `57681`。进程内 OpenAI/Gemini/HopsAPI 夹具，真实模型开关关闭，平台扣点只写合成账本。 |
+| 受限真实联调 | `https://127.0.0.4:58643` | 单独配置、独立 PG 和 CA。默认配置封闭，SES 和个人模型分别审批和验证。见 [受限真实联调](README.v2-integration.md)。 |
+
+### `.2` 普通离线环境
+
+| 用途 | 地址 |
+| --- | --- |
+| 浏览器入口与请求 Origin | `https://127.0.0.2:56443` |
+| Caddy API 上游 | `127.0.0.1:56880` |
+| Caddy Web 上游 | `127.0.0.1:56881` |
+| Agents | `127.0.0.1:56882` |
+| Mailpit UI | `http://127.0.0.1:56825` |
+| 合成邮件 SMTP | `127.0.0.1:56025`，收件地址限定 `@example.test` |
+| 合成数据 PostgreSQL | `127.0.0.1:56432`，Core 独立库 `aetherhub_v2` |
+
+```powershell
+.\deploy\Start-AetherHubV2Local.ps1 -Action infra
+.\deploy\Start-AetherHubV2Local.ps1 -Action verify
+.\deploy\Start-AetherHubV2Local.ps1 -Action up -WebPid $webListenerPid
+# 在另一个窗口发出停止请求
+.\deploy\Start-AetherHubV2Local.ps1 -Action stop
+```
+
+`infra` 每次初始化独立 PostgreSQL 和 Mailpit，使用合成 Core/Web 上游测试 Caddy。`verify` 在各自的隔离库测试邀请注册、关闭注册、验证码锁定重启、Cookie、机器接口及免费模板。两项检查共用检查端口，须依次运行。`up` 在前台运行并复用 `local-dev` 数据。新邮箱须持有效邀请码。使用 `-RegistrationClosed` 时仅已有邮箱能收码。旧的 Compose 文件使用独立旧配置及数据目录。
+
+`stop` 向 `local-dev` 的前台启动器发出停止请求，也可以在运行 `up` 的窗口按 `Ctrl+C`。启动器关闭自己启动的 Caddy、Core、Agents、Mailpit 和 PostgreSQL。`infra` 和 `verify` 结束时自动关闭自己的服务。停止时保留数据，回到该环境时重新运行 `up`。启动器发现端口已占用或目标目录存在 `postmaster.pid` 时会停止启动。排查时按监听 PID 和专属运行目录核对归属，旧实例交由其所有者管理。
+
+## 联调
+
+`up` 的 CA 公共证书位于 `deploy/.aether/v2-parallel-native/local-dev/caddy-data/pki/authorities/local/root.crt`。调用方可将这张 CA 用于本轮连接的证书验证。启动器保留系统证书存储设置。
+
+```powershell
+$v2ca = 'deploy/.aether/v2-parallel-native/local-dev/caddy-data/pki/authorities/local/root.crt'
+curl.exe --ssl-revoke-best-effort --noproxy '*' --cacert $v2ca https://127.0.0.2:56443/api/capabilities
+curl.exe --ssl-revoke-best-effort --noproxy '*' --cacert $v2ca https://127.0.0.2:56443/dashboard -o NUL -w '%{http_code}\n'
+```
+
+Web 由前端席位启动，监听 `127.0.0.1:56881`，使用 `NEXT_PUBLIC_AUTH_MODE=email-cookie`、`NEXT_PUBLIC_PUBLIC_BEARER=0`、`NEXT_PUBLIC_DISABLE_STUDIO=1` 和 `CORE_URL=http://127.0.0.1:56880`。浏览器通过 `.2` 的 HTTPS 入口访问页面和 API。别用 localhost 或 `.1` 替换浏览器入口。Cookie 按主机隔离，端口由 Core 的精确 Origin 校验区分。联调邮箱使用唯一的 `@example.test` 地址，在 Mailpit UI 查看验证码。
+
+联调管理员邮箱是 `operator@example.test`，由本地 Core 配置。通过邮箱验证码登录后，管理员以当前 Cookie 调用 `POST /api/owner/invites`，请求体为 `{}`。验证码和邀请码仅在测试客户端内存中使用。Core 对同一来源每十分钟允许三次发码，本地整套邮箱探针会用掉这三个名额。Windows 下载目录仅返回内测标识和空列表，本地启动器未配置 Windows 工件或真实模型服务。
+
+`Dockerfile.public-web` 的 2.0 构建默认 `NEXT_PUBLIC_AUTH_MODE=email-cookie`、`NEXT_PUBLIC_PUBLIC_BEARER=0`。两个旧公网站点构建脚本显式传入 `public-bearer` 和 `1`。已有私有 Cookie 环境可显式传入 `cookie` 和 `0`。这些变量在 Next 构建时固定，Core 认证模式和入口路由须与镜像一起切换。
+
+在实际发布席位，从仓库根目录用审核过的基础镜像及依赖层构建。以下命令沿用 Dockerfile 的 2.0 默认值。
+
+```powershell
+docker build --network none --build-arg "BASE_IMAGE=$pinnedNode" --build-arg "DEPENDENCIES_IMAGE=$pinnedDeps" `
+  --build-arg "SWC_IMAGE=$pinnedSwc" -f deploy/Dockerfile.public-web -t $v2CandidateImage apps/web
+```
+
+各 2.0 网关共享 API 路由。Caddy 设置可信来源头，Core 验证机器鉴权和浏览器 Origin。邮箱验证码 4 KiB，节点控制 72 KiB，媒体上传 88 KiB，聊天轮询 128 字节，主电脑绑定 512 字节，浏览器聊天写入 256 KiB，节点聊天回执 2 MiB。推理和个人模型试发 384 KiB，模型登记、授权和定价等写入 8 KiB。NDJSON 流式转发并关闭响应缓存与转换。推理上游等待响应头 110 秒，覆盖 Core 的 95 秒模型阶段及受理结算余量。转发只尝试一次，推理上游每次建立连接。浏览器收到未知结果或断开时沿用原幂等键查询 `GET /api/model-inference/{key}`。当前 Core 的断线回执和 Gemini 思考 Token 预算仍需修复，平台计费维持关闭。
+
+## 联测实例证明
+
+`up` 在真实 Core 返回内测契约、Windows 匿名下载检查通过、TLS 验证成功且确认回环监听归属后，生成 `deploy/.aether/v2-parallel-native/e2e-instance.json`。文件含随机实例 ID、`origin`、`mailpit`、公开 CA 的 `ca_file`、`database`、实际监听及启动器 `pids`、`expires_at`、`isolation` 和 `egress`。礼部尚书先启动 Web 并提供实际监听 PID，工部尚书在启动参数中填写 `-WebPid`。浏览器联验读取证明后校验有效期、监听 PID 和 HTTPS。
+
+```powershell
+$v2Proof = 'deploy/.aether/v2-parallel-native/e2e-instance.json'
+$v2 = Get-Content -LiteralPath $v2Proof -Raw | ConvertFrom-Json
+curl.exe --ssl-revoke-best-effort --noproxy '*' --cacert $v2.ca_file "$($v2.origin)/api/capabilities"
+py -3.10 -B deploy/Test-AetherHubV2Local.py --instance $v2Proof
+```
+
+外部 Web 使用已有构建输出启动到 `56881`。最后一条命令只检查本地 Core、Mailpit 与网关，会消耗发码名额，和浏览器验收使用不同实例。证明约每五秒刷新一次，有效期 25 秒。正常退出或发现子进程退出时，启动器先撤下证明再关闭服务。强制终止后以证明有效期和监听 PID 判定有效性。`egress` 描述启动器为其子进程设定的代理、SMTP 和模型开关。主机级网络隔离由独立环境提供。
+
+### `.3` 模型与 Windows 节点联验
+
+工部尚书在仓库根目录执行后端专用验证。它使用新库、合成 Key 和专用 CA，验证 Caddy、Core、PostgreSQL、Mailpit 及合成节点协议，结束后自动关闭。本命令本身会消耗夹具邮箱的发码名额，跨端验收用另一个新实例。
+
+```powershell
+.\deploy\Start-AetherHubV2Local.ps1 -Action verify -ModelFixture
+```
+
+跨端联跑时，礼部尚书在 `apps/web` 的独立 PowerShell 启动 Web。构建和启动使用同一组变量。
+
+```powershell
+$env:NEXT_PUBLIC_AUTH_MODE = 'email-cookie'
+$env:NEXT_PUBLIC_PUBLIC_BEARER = '0'
+$env:NEXT_PUBLIC_DISABLE_STUDIO = '1'
+$env:CORE_URL = 'http://127.0.0.1:57680'
+$env:AETHER_WEB_DIST_DIR = '.next-v2-model-fixture'
+npm.cmd run build
+if ($LASTEXITCODE -ne 0) { throw 'Web build failed' }
+npm.cmd run start -- --hostname 127.0.0.1 --port 57681
+```
+
+工部尚书在仓库根目录把实际监听 PID 交给启动器，并在前台维持服务。默认最长 30 分钟。
+
+```powershell
+$webListenerPid = @(Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -LocalPort 57681).OwningProcess
+if (@($webListenerPid).Count -ne 1) { throw 'Expected one Web listener' }
+.\deploy\Start-AetherHubV2Local.ps1 -Action up -ModelFixture -WebPid $webListenerPid
+```
+
+`READY` 后使用 `deploy/.aether/v2-model-fixture/e2e-instance.json`。`instance` 对应 `deploy/.aether/v2-model-fixture/run-<instance>/`，其中 `core_build.exe` 指向 `local-model-fixture.exe`，`core_sha256` 与 `core_build.sha256` 相同。公开 CA 由 `ca_file` 指向 `caddy-data/pki/authorities/local/root.crt`，`ca_sha256` 为该文件摘要。数据库证明公布 `database.role`、库名、环回地址、端口及 SCRAM 方式。角色来自本次已认证数据库的 `current_user`。生产端核对 PostgreSQL 实例标记、运行中 Core 可执行文件与摘要、监听 PID、公开 CA 和直连/HTTPS 健康标识。证明每约 5 秒重新检查并原子续发，有效期约 25 秒。正常退出撤下证明。消费者还须核对实际 Web 监听 PID 及实例 ID。私有 CA、PG、密钥和运行日志留在 `run-<instance>`，只交接公开 CA 与脱敏证明。
+
+礼部尚书独占浏览器命令，在 `tests/e2e` 执行。Windows 节点构建使用本次 CA，步骤和产物目录 `apps/node/.aether/v2-browser-node/` 见[原生 Windows 宿主](../apps/node/README.windows-host.md#浏览器与原生-cpu-节点交接)。浏览器产物在 `tests/e2e/.local/`，Web 构建在 `apps/web/.next-v2-model-fixture/`。DPAPI 恢复使用同一隔离 Windows 测试用户的系统已知文件夹。
+
+```powershell
+$approvedInstance = (Get-Content '../../deploy/.aether/v2-model-fixture/e2e-instance.json' -Raw | ConvertFrom-Json).instance
+node path-b-browser.mjs --instance $approvedInstance --node-exe '..\..\apps\node\.aether\v2-browser-node\DO-NOT-DISTRIBUTE-node-v2-model.exe' --scenario full
+```
+
+主电脑换机分支还需 `--second-node-exe <第二设备启动路径>`，第二设备须使用独立 Windows 测试资料与系统已知文件夹。单设备命令覆盖同机进程恢复。
+
+工部尚书在仓库根目录停止本轮 `.3` 服务。
+
+```powershell
+.\deploy\Start-AetherHubV2Local.ps1 -Action stop -ModelFixture
+```
+
+模型样例、未知结果及计费夹具见[本机模型联测](../services/core/LOCAL_MODEL_FIXTURE.md)。本配置的模拟器在 Core 进程内，原生供应商 HTTP 协议另由环回 TLS 用例验证。真实 SES、供应商出站和公网部署另行验收。
+
+### 第四批 `.3` 生产端复核
+
+基线 `1a33f6f` 加第四批在途改动，Windows amd64、Go 1.24.11、PostgreSQL 16.6、Mailpit 1.27.8、Caddy 2.10.2。工部从仓库根目录执行 `-Action verify -ModelFixture`，退出 0。实例 `run-8c7e115b95512815552bd51a44fffd46` 通过专用 HTTPS 和合成节点回执，OpenAI 和 Gemini 各自以个人和平台模式完成三轮，包含个人 24576 字节中文和平台 8 KiB 以上长回复后的追问。平台账户精确余额为 2489、2954 minor，个人余额均维持 3000 minor。
+
+独立生产端探针启动 `aetherhub-v2-local.py up --model-fixture --lifetime-seconds 30`，并执行 `stop --model-fixture`。实例 `run-df62edbb10d3b091a4ce7df9a82cc279` 核实当前 PG 角色、PG 数据目录及监听 PID、Core 和公开 CA 摘要、TLS 实例标识与同实例续发。探针、启动器及停止命令退出 0，证明撤下，专用监听释放。浏览器和 Web 监听的组合验收由礼部负责。
+
+## 既有 `.2` 验证记录
+
+2026-12-26，`1a33f6f` 和当前协作工作区，Windows 原生 PostgreSQL 16.6、Mailpit 1.27.8、Caddy 2.10.2。
+
+| 命令 | 结果与运行目录 |
+| --- | --- |
+| `Start-AetherHubV2Local.ps1 -Action infra` | 退出 0。`infra-7084ea1873da` 验证 PostgreSQL SCRAM、Mailpit 域名限制、HTTPS、转发头、API/Web 分流、NDJSON 和请求体限制。Web 使用本地回显上游。 |
+| `Start-AetherHubV2Local.ps1 -Action verify` | 退出 0。`verify-9d7c54953d4d` 通过真实管理员签发、邀请补填和复用拒绝、20 次并发唯一建号、Cookie、合成设备、模板点数和历史。`verify-closed-7a3290785c2b` 通过关闭注册的统一响应。`verify-lockout-900a59bdacb3` 通过重启后的验证码锁定。 |
+| `Start-AetherHubV2Local.ps1 -Action up` 和 `Test-AetherHubV2Local.py --instance` | `local-dev` 正常就绪。外部探针退出 0，实查证明中的监听 PID，确认同一实例续展，以及并行启动被拒绝。 |
+| `Start-AetherHubV2Local.ps1 -Action stop` | 停止请求和前台启动器均退出 0。证明已撤下，本轮监听及 PostgreSQL PID 文件已释放，原有 `55432` 监听 PID 保持 `39316`。 |
+
+上述证据覆盖未配置安装包时的匿名目录和下载入口拒绝。实际 Web 构建、获准 Windows 包的下载与安装以及 NVIDIA 实机另待联验。本机工具清单确认 CUDA 11.7 和 MSVC 14.33，`nvidia-smi` 返回权限不足。
+
+## 第三批离线复验
+
+以下命令从 `deploy` 执行，使用 Windows PostgreSQL 16.6、Mailpit 1.27.8、Caddy 2.10.2 和 Go 1.24.11。
+
+| 命令 | 结果 |
+| --- | --- |
+| `Start-AetherHubV2Local.ps1 -Action infra` | 退出 0，`v2-offline-check/infra-95ee42448623`。SCRAM、Mailpit 限定收件域、HTTPS/NDJSON、定长与分块体积限制均通过。上游收到合成推理后断开浏览器连接，转发计数为 1。 |
+| `Start-AetherHubV2Local.ps1 -Action verify` | 退出 0，`verify-6759464c369f`、`verify-closed-c3780adc718b`、`verify-lockout-559d5b32f8b2`。邀请码、20 路并发、会话、锁定重启及模板成功与失败的钱包全量快照核对通过。 |
+| `Start-AetherHubV2Local.ps1 -Action verify -ModelFixture` | 退出 0，`v2-model-fixture/run-1b56dc4a221683c2a4ac7789244f7c95`。专用 TLS 标识、四种合成型号、个人零扣费、未知回执、跨账号拒绝、聊天主电脑切换、15 秒轮询和 2 MiB 回执通过。 |
+| `caddy adapt`、`check-v2-integration.py` 和 `test-v2-integration.py` | 退出 0。四个 2.0 Caddy 入口解析通过。受限计划与 SES 单独、模型单独及共同配置的最小白名单测试通过。 |
+| 独立 PG 初始化与 `aetherhub-v2-create-database.py --restricted-integration` | `.aether/v2-offline-check/restricted-pg-3b11d24ff6be`，预期退出依次为 1、0、0。缺少启用标记时拒绝建库，符合标记时建库和重复调用通过。 |
