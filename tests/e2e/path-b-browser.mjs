@@ -342,11 +342,99 @@ async function openHistory(page, title, turns) {
   await expectTranscript(page, turns);
 }
 
-export function assertUnknownOutcome(page, offset, key) {
-  check(/^mi_[a-f0-9]{48}$/.test(key) && requestCount(page, inferencePath, 'POST', offset) === 1 &&
-    requestCount(page, inferencePath + '/' + key, 'GET', offset) === 1,
-  'unknown result must query the original operation once without reposting');
-  assertNoArchiveWrites(page, offset);
+// Runs in the reader tab. A sidebar recent-feed read (limit=5) cannot prove a
+// drawer refresh. Keep all titles in memory and return only match information.
+function drawerMatches(selector, started, paged, titles, more) {
+  const drawer = document.querySelector(selector);
+  if (location.pathname !== '/dashboard/chat/gpt' || !drawer?.getClientRects().length ||
+    drawer.querySelector('strong')?.innerText.trim() !== 'GPT · 本机历史') return false;
+  const loaded = performance.getEntriesByType('resource').some(entry => {
+    if (entry.startTime < started || entry.responseStatus !== 200 || entry.initiatorType !== 'fetch') return false;
+    const url = new URL(entry.name);
+    return url.origin === location.origin && url.pathname === '/api/chat/conversations' &&
+      url.searchParams.get('assistant') === 'gpt' && url.searchParams.get('limit') === '20' &&
+      url.searchParams.has('cursor') === paged;
+  });
+  const enabled = button => button.getClientRects().length && !button.disabled;
+  const controls = [...drawer.querySelectorAll('button')];
+  const list = drawer.querySelector('ul.av-history-list');
+  if (!loaded || !list?.getClientRects().length ||
+    !controls.some(b => b.innerText.trim() === '刷新' && enabled(b))) return false;
+  const next = controls.find(b => b.innerText.trim() === '加载更多会话');
+  const rows = [...list.querySelectorAll('li button')];
+  return !!next === more && (!next || enabled(next)) && rows.length === titles.length &&
+    rows.every((row, i) => enabled(row) && row.textContent === titles[i]);
+}
+
+export async function verifyTemporaryHistory(page, account, node, expected, savedId) {
+  await ensureHistoryOpen(page);
+  await wait(page, visible(history + ' strong', 'GPT · 本机历史'), 'visible GPT history before refresh');
+  const rows = [];
+  const cursors = new Set();
+  const ids = new Set();
+  let cursor;
+  do {
+    await markControl(page, cursor ? '加载更多会话' : '刷新', history + ' button');
+    const started = await page.evaluate('performance.now()');
+    const offset = page.events.length;
+    await page.click('[data-path-b-click]');
+    await response(page, offset, conversationPath, 200, 'successful history drawer read');
+    check(requestCount(page, conversationPath, 'GET', offset) > 0, 'missing fresh history GET');
+
+    // Independently read the same guarded device. A stale but still visible list
+    // cannot stand in for an empty, failed or incomplete refresh.
+    const path = conversationPath + '?assistant=gpt&limit=20' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+    const list = expect(await account.call('GET', path, { [primaryHeader]: node }), 200, 'guarded history list');
+    check(Array.isArray(list?.items) && list.items.length > 0 && list.items.length <= 20, 'missing history page');
+    for (const item of list.items) {
+      check(item?.assistant === 'gpt' && typeof item.title === 'string' && typeof item.id === 'string' &&
+        !ids.has(item.id), 'unexpected or repeated history row');
+      ids.add(item.id);
+      rows.push(item);
+    }
+    const next = list.next_cursor;
+    check(next === null || (typeof next === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(next) &&
+      !cursors.has(next)), 'invalid or repeated history cursor');
+    if (next) cursors.add(next);
+    const args = [history, started, !!cursor, rows.map(row => row.title), !!next];
+    await wait(page, '(' + drawerMatches + ')(...' + text(args) + ')', 'current GPT history drawer matches fresh page', 35000);
+    cursor = next;
+  } while (cursor);
+  const matching = title => rows.filter(row => row.title === title);
+  const original = matching(expected.title);
+  const retained = matching(expected.retained);
+  check(original.length === 1 && original[0].id === expected.id, 'known history missing or duplicated');
+  check(matching(expected.abandoned).length === 0, 'abandoned temporary history was archived');
+  check(savedId === undefined ? retained.length === 0 : retained.length === 1 && retained[0].id === savedId,
+    'retained temporary history count or identity differs');
+}
+
+// Ignore response records and the separate authorization POST, never a receipt read.
+function inferenceRequests(events) {
+  return events.filter(e => e.method && (e.pathname === inferencePath || e.pathname.startsWith(inferencePath + '/')) &&
+    !(e.method === 'POST' && e.pathname === inferencePath + '/authorizations'));
+}
+
+function submission(event) {
+  return event?.method === 'POST' && event.pathname === inferencePath;
+}
+
+export function assertUnknownOutcome(page, offset, key, end = page.events.length) {
+  check(Number.isInteger(offset) && Number.isInteger(end) && offset >= 0 && offset < end && end <= page.events.length,
+    'invalid unknown receipt event range');
+  const events = page.events.slice(offset, end);
+  const requests = inferenceRequests(events);
+  check(/^mi_[a-f0-9]{48}$/.test(key) && requests.length === 2 && submission(requests[0]) &&
+    requests[1].method === 'GET' && requests[1].pathname === inferencePath + '/' + key,
+    'unknown result must query the original operation once without reposting');
+  check(!events.some(archiveWrite), 'unknown outcome issued a history mutation');
+}
+
+export function assertAbandonedTurn(page, unknown, boundary) {
+  assertUnknownOutcome(page, unknown.offset, unknown.key, boundary);
+  const requests = inferenceRequests(page.events.slice(boundary));
+  check(requests.length === 1 && submission(requests[0]), 'abandoned turn repeated inference or queried a receipt');
+  assertNoArchiveWrites(page, boundary);
 }
 
 async function unknownOutcome(page, turns) {
@@ -399,8 +487,9 @@ export function checkTemporarySave(page, offset, confirmation, id) {
   check(!page.events.slice(offset, confirmation).some(archiveWrite) && writes.length === 2 &&
     writes.every(e => e.method === 'POST') && writes[0].pathname === conversationPath &&
     writes[1].pathname === conversationPath + '/' + id + '/messages', 'manual save requires one confirmed create then append');
-  check(requestCount(page, inferencePath, 'POST', offset) === 1 &&
-    requestCount(page, inferencePath, 'POST', confirmation) === 0, 'temporary save repeated inference');
+  const requests = inferenceRequests(page.events.slice(offset));
+  check(requests.length === 1 && submission(requests[0]) &&
+    requestCount(page, inferencePath, 'POST', confirmation) === 0, 'temporary save repeated inference or queried a receipt');
 }
 
 export async function saveTemporary(page, offset) {
@@ -433,8 +522,8 @@ async function temporaryTurn(page, prompt) {
   await clickText(page, '确认开启临时聊天');
   await wait(page, visible(availability, '临时聊天'), 'temporary mode status appears');
   await chooseModel(page);
-  await dispatch(page, prompt);
-  await response(page, offset, inferencePath, 200, 'temporary synthetic inference completed');
+  const submitted = await dispatch(page, prompt);
+  await response(page, submitted, inferencePath, 200, 'temporary synthetic inference completed');
   await expectTranscript(page, [prompt, fixtureReply(1)]);
   await wait(page, visible('.av-chat-messages small', '仅本页'), 'temporary turns are marked page-only');
   check(requestCount(page, inferencePath, 'POST', offset) === 1, 'temporary turn repeated the inference request');
@@ -552,36 +641,39 @@ export async function runBrowserPath(env, browser, { handoff, scenario = 'full',
       const abandoned = 'QA-D-' + token().slice(0, 12);
       const retained = 'QA-E-' + token().slice(0, 12);
       await a.front();
-      const abandonedOffset = await temporaryTurn(a, abandoned);
+      // One shared boundary: all pause, reconnect and offline events still belong to the unknown turn.
+      const abandonedOffset = a.events.length;
+      assertUnknownOutcome(a, unknown.offset, unknown.key, abandonedOffset);
+      await temporaryTurn(a, abandoned);
       await b.front();
       const retainedOffset = await temporaryTurn(b, retained);
       check(!await b.evaluate(visible('.av-chat-transcript', '保存本页对话到主电脑')), 'offline chat offered manual save');
-      assertNoArchiveWrites(a, abandonedOffset);
       await a.close();
+      assertAbandonedTurn(a, unknown, abandonedOffset);
 
       await handoff('enable', firstDevice);
       await env.audit();
       await recoverTemporary(b, restored, main, retainedOffset);
       const reader = await one.page();
       await assistant(reader, 'gpt', 'GPT');
+      const expectedHistory = {title, id: round3.id, abandoned, retained};
+      await verifyTemporaryHistory(reader, first, main, expectedHistory);
       await openHistory(reader, title, round3.turns);
-      check(!await reader.evaluate(visible(history, abandoned)) && !await reader.evaluate(visible(history, retained)),
-        'temporary history was visible to another browser before manual save');
       const manual = await saveTemporary(b, retainedOffset);
       check(manual.id !== round3.id, 'temporary save overwrote saved history');
       await reader.front();
-      await refreshHistoryDrawer(reader);
+      await verifyTemporaryHistory(reader, first, main, expectedHistory, manual.id);
       await openHistory(reader, retained, [retained, fixtureReply(1)]);
-      check(!await reader.evaluate(visible(history, abandoned)), 'closed temporary conversation reached persisted history');
       await assistant(reader, 'gemini', 'Gemini');
       await ensureHistoryOpen(reader);
       await wait(reader, visible(history, '此助手在主电脑上还没有会话记录。'), 'assistant histories remain separate');
       check(!await reader.evaluate(visible(history, title)) && !await reader.evaluate(visible(history, retained)),
         'GPT content leaked into another assistant history');
       await assistant(reader, 'gpt', 'GPT');
+      await verifyTemporaryHistory(reader, first, main, expectedHistory, manual.id);
       await openHistory(reader, title, round3.turns);
       checkTemporarySave(b, retainedOffset, manual.confirmation, manual.id);
-      assertUnknownOutcome(a, unknown.offset, unknown.key);
+      assertAbandonedTurn(a, unknown, abandonedOffset);
       console.log('PASS pause and disconnect locked history, temporary chats remained isolated and restore required explicit save');
 
       if (includeReplacement) {

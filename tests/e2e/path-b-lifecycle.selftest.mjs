@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { checkTemporarySave, nativeLifecycle, parseNodeTaskLog, primaryStatus, recoverTemporary, saveTemporary } from './path-b-browser.mjs';
+import { assertAbandonedTurn, assertUnknownOutcome, checkTemporarySave, nativeLifecycle, parseNodeTaskLog,
+  primaryStatus, recoverTemporary, saveTemporary, verifyTemporaryHistory } from './path-b-browser.mjs';
 
 // Real child lifetimes, synthetic CLI protocol. No node executable, account, DPAPI or network.
 function harness(fault = '') {
@@ -141,6 +142,48 @@ const inference = '/api/model-inference';
 const post = pathname => ({method: 'POST', pathname});
 const append = post(archive + '/fixture/messages');
 
+function twoTurns() {
+  const unknown = {offset: 1, key: 'mi_' + 'a'.repeat(48)};
+  const read = {method: 'GET', pathname: inference + '/' + unknown.key};
+  const events = [post(archive), post(inference), {pathname: inference, status: 502}, read,
+    {pathname: read.pathname, status: 200}, {method: 'GET', pathname: primary}];
+  const boundary = events.length;
+  events.push(post(inference + '/authorizations'), post(inference), {pathname: inference, status: 200});
+  return {page: {events}, unknown, boundary, read};
+}
+
+test('continuous unknown and abandoned phases count separate submissions without discarding events', () => {
+  const {page, unknown, boundary} = twoTurns();
+  Object.freeze(page.events);
+  assertUnknownOutcome(page, unknown.offset, unknown.key, boundary);
+  assertAbandonedTurn(page, unknown, boundary);
+  assert.equal(page.events.length, 9);
+});
+
+test('unknown phase rejects duplicate POST, wrong or extra receipt reads, and late archive writes', () => {
+  const {page, unknown, boundary, read} = twoTurns();
+  const wrong = {...read, pathname: inference + '/mi_' + 'b'.repeat(48)};
+  const verify = events => assertAbandonedTurn({events}, unknown, events.length - (page.events.length - boundary));
+  assert.throws(() => verify(page.events.map(event => event === read ? wrong : event)), /original operation/);
+  assert.throws(() => verify(page.events.filter(event => event !== read)), /original operation/);
+  for (const extra of [post(inference), read, wrong, append, {method: 'DELETE', pathname: archive + '/fixture'}]) {
+    assert.throws(() => verify([...page.events.slice(0, boundary), extra, ...page.events.slice(boundary)]),
+      /original operation|history mutation/);
+  }
+});
+
+test('abandoned phase rejects missing or repeated POST, old or foreign receipt reads and writes through close', () => {
+  const {page, unknown, boundary, read} = twoTurns();
+  const verify = events => assertAbandonedTurn({events}, unknown, boundary);
+  assert.throws(() => verify(page.events.slice(0, boundary)), /abandoned turn/);
+  assert.throws(() => verify([...page.events, read, read]), /abandoned turn/);
+  for (const extra of [post(inference), read, {...read, pathname: inference + '/mi_' + 'b'.repeat(48)}, post(archive), append]) {
+    assert.throws(() => verify([...page.events.slice(0, boundary), extra, ...page.events.slice(boundary)]),
+      /abandoned turn|history mutation/);
+    assert.throws(() => verify([...page.events, extra]), /abandoned turn|history mutation/);
+  }
+});
+
 // Render only the controls and request metadata used by the temporary-save driver.
 function temporaryPage(fault) {
   const events = [post(inference), {pathname: inference, status: 200}];
@@ -198,6 +241,8 @@ test('temporary mode survives primary refresh and saves once only after confirma
   const receipt = await saveTemporary(page, 0);
   assert.equal(receipt.id, 'fixture');
   assert.deepEqual(clicks, ['刷新主电脑', '保存本页对话到主电脑', '确认保存']);
+  const {read} = twoTurns();
+  assert.throws(() => checkTemporarySave({events: [...page.events, read]}, 0, receipt.confirmation, receipt.id), /receipt/);
   page.events.push(post(inference));
   assert.throws(() => checkTemporarySave(page, 0, receipt.confirmation, receipt.id), /inference/);
 });
@@ -220,4 +265,96 @@ test('temporary archive rejects early, missing, reordered, unrelated or duplicat
     assert.throws(() => checkTemporarySave({events: [post(inference), ...writes]}, 0, 1, 'fixture'), /confirmed/);
   }
   assert.throws(() => checkTemporarySave({events: [post(inference), create, append]}, 0, 2, 'fixture'), /confirmed/);
+});
+
+const known = {id: 'original', title: 'known', abandoned: 'discard', retained: 'keep'};
+const row = (id, title) => ({id, title, assistant: 'gpt'});
+const original = row(known.id, known.title);
+const retained = row('saved', known.retained);
+
+// Execute the driver's actual DOM predicates against one synthetic snapshot per click.
+function historyReader(pages, fault) {
+  const location = {origin: 'https://127.0.0.3:57643', pathname: '/dashboard/chat/gpt'};
+  const resources = [];
+  const events = [];
+  const clicks = [];
+  let index = -1;
+  let selected;
+  const element = label => ({
+    innerText: label, textContent: label, getClientRects: () => [1],
+    setAttribute() { selected = label; }, removeAttribute() {},
+  });
+  const heading = element(fault === 'assistant' ? 'Gemini · 本机历史' : 'GPT · 本机历史');
+  const refresh = {...element('刷新'), disabled: false};
+  const more = element('加载更多会话');
+  const controls = () => index + 1 < pages.length && index >= 0 ? [refresh, more] : [refresh];
+  const list = {
+    ...element(''),
+    querySelectorAll: () => pages.slice(0, index + 1).flat().map(item => element(item.title)),
+  };
+  const drawer = {
+    ...element(''),
+    querySelector: selector => selector === 'strong' ? heading :
+      selector === 'ul.av-history-list' && fault !== 'unloaded' ? list : null,
+    querySelectorAll: controls,
+  };
+  const document = {
+    querySelector: selector => selector === '#av-chat-history-drawer' && !(index >= 0 && fault === 'gone') ? drawer : null,
+    querySelectorAll: selector => selector.endsWith(' strong') ? [heading] : controls(),
+  };
+  const performance = {now: () => 100 + index, getEntriesByType: () => resources};
+  const page = {
+    events,
+    evaluate(expression) {
+      const value = runInNewContext(expression, {document, location, performance, URL});
+      // No further renders are possible in this fixture. Fail instead of waiting 35 seconds.
+      if (value === false) throw Error('no matching drawer snapshot');
+      return value;
+    },
+    click() {
+      index++;
+      clicks.push(selected);
+      events.push({method: 'GET', pathname: archive}, {status: 200, pathname: archive});
+      const limit = fault === 'sidebar' ? 5 : 20;
+      const name = location.origin + archive + '?assistant=gpt&limit=' + limit + (index ? '&cursor=next' : '');
+      resources.push({name, startTime: fault === 'old' ? 1 : performance.now(),
+        responseStatus: fault === 'failed' ? 503 : 200, initiatorType: 'fetch'});
+      refresh.disabled = fault === 'busy';
+    },
+  };
+  const account = {async call(method, path, headers) {
+    assert.equal(method, 'GET');
+    assert.equal(headers['X-Chat-Primary-Device'], 'A');
+    assert.equal(path, archive + '?assistant=gpt&limit=20' + (index ? '&cursor=next' : ''));
+    const items = fault === 'stale' ? [...pages[index], retained] : pages[index];
+    return {status: 200, json: {items, next_cursor: index + 1 < pages.length ? 'next' : null}};
+  }};
+  return {verify: id => verifyTemporaryHistory(page, account, 'A', known, id), clicks};
+}
+
+test('fresh GPT drawer checks exact titles on all pages before and after manual save', async () => {
+  const before = historyReader([[row('similar', 'keep-more')], [original]]);
+  await before.verify();
+  assert.deepEqual(before.clicks, ['刷新', '加载更多会话']);
+  const after = historyReader([[retained], [original]]);
+  await after.verify(retained.id);
+  assert.deepEqual(after.clicks, ['刷新', '加载更多会话']);
+});
+
+test('drawer verification rejects unmounted, unloaded, busy, wrong-assistant and stale snapshots', async () => {
+  for (const fault of ['gone', 'unloaded', 'busy', 'assistant', 'old', 'sidebar', 'failed', 'stale']) {
+    await assert.rejects(historyReader([[original]], fault).verify(), /no matching drawer snapshot/);
+  }
+});
+
+test('drawer rejects missing known history, premature or abandoned saves, and absent or duplicate retained titles', async () => {
+  const discarded = row('other', known.abandoned);
+  await assert.rejects(historyReader([[retained]]).verify(retained.id), /known history/);
+  await assert.rejects(historyReader([[original], [retained]]).verify(), /retained temporary/);
+  await assert.rejects(historyReader([[original], [discarded]]).verify(), /abandoned temporary/);
+  await assert.rejects(historyReader([[original, retained], [discarded]]).verify(retained.id), /abandoned temporary/);
+  await assert.rejects(historyReader([[original]]).verify(retained.id), /retained temporary/);
+  await assert.rejects(historyReader([[original, retained], [row('duplicate', known.retained)]]).verify(retained.id),
+    /retained temporary/);
+  await assert.rejects(historyReader([[original, retained]]).verify('wrong'), /retained temporary/);
 });
