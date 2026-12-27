@@ -2,6 +2,12 @@
 
 快照：2026-12-27。区分实现、验收、发布与用户验收；以下不是在线健康报告。旧候选数据保留在历史表中。
 
+## 2026-12-27｜Windows 基础客户端和安装器检查
+
+- 以 `88907b2` 的节点源码、Go 1.24.11、Windows amd64 和 `CGO_ENABLED=0` 离线构建 [基础 GUI](apps/node/README.windows-base.md)。PE 子系统为 Windows GUI，包含目标站点地址，不含旧 IP。内层 EXE 为 7,118,848 字节，SHA-256 为 `061ef1a6f87393e153655866b0870b8ba4f329305bbe37ade1cea609fb29e22c`。
+- 按 [基础版发布工序](apps/node/README.windows-base-release.md) 执行 `aetherhub_node_gui`、`aetherhub_setup_gui` 及独立审查目录中 `aetherhub_setup_gui,aetherhub_setup_bundle` 的 `go test -count=1` 和 `go vet`，通过。最后一项使用合成测试条款，未安装或实际操作自启，未生成公开分发清单。
+- 旧版 CUDA Beta 的清单、安装包与旧服务器记录一致，但客户端目标和条款链接为旧站点，不能用于新站。新版基础包仍缺最终条款、发布签名和批准清单。上述 GUI 测试与真实邮件联调使用的专用 CLI 是不同构建。
+
 ## 2026-12-27｜腾讯云真实邮件与 Windows 本机回执
 
 基于 `679963f` 的运行产物，在独立的回环服务器项目使用 [SES 联调配置](deploy/v2/README.md)。Docker Compose 2.40.3 检查通过，运行 Core、Web、Assist、PostgreSQL 和 Caddy。未启动 Mailpit。已核实服务器实际使用的覆盖文件与仓库一致。
