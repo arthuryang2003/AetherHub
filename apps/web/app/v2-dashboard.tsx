@@ -753,6 +753,7 @@ function AppPrice({app}: {app: App}) {
 }
 
 function MarketPage() {
+  const {phase} = useV2Session();
   const catalog = useCatalog();
   const {filter, setFilter, scroll} = useMarketPosition();
   const items = catalog.data?.items;
@@ -760,15 +761,20 @@ function MarketPage() {
   const search = filter.query.trim().toLocaleLowerCase();
   const visible = items?.filter(app => (filter.category === 'all' || categoryOf(app) === filter.category) &&
     `${app.name} ${app.description} ${app.id}`.toLocaleLowerCase().includes(search)) ?? [];
+  const restoring = phase === 'restoring';
   useLayoutEffect(() => {
-    if (items) window.scrollTo(0, scroll.current);
-  }, [items, scroll]);
-  useEffect(() => {
-    if (!items) return;
+    if (!items || restoring) return;
+    window.scrollTo(0, scroll.current);
+    // Detach during the navigation commit, before the shorter page scrolls to zero.
     const remember = () => {scroll.current = window.scrollY;};
     window.addEventListener('scroll', remember, {passive: true});
     return () => window.removeEventListener('scroll', remember);
-  }, [items, scroll]);
+  }, [items, restoring, scroll]);
+  // ActorConsole is keyed by identity. Don't accept edits in a provisional guest tree.
+  if (restoring) return <section className="av-page" aria-busy="true">
+    <h1>应用市场</h1>
+    <Feedback>{items ? '正在恢复会话…' : '正在加载应用…'}</Feedback>
+  </section>;
   return <section className="av-page">
     <h1>应用市场</h1>
     <div className="av-market-filter">

@@ -242,31 +242,97 @@ async function dashboard(page, dir) {
   }
 }
 
-async function market(page) {
-  await page.size(390, 320);
-  await page.goto('/dashboard/market');
+// Targeted runs hold a real response in this tab only. No payloads are changed.
+function holdMarketResponse(path) {
+  const fetch = window.fetch.bind(window);
+  let release;
+  const ready = new Promise(resolve => { release = resolve; });
+  window.marketGate = {held: false, release};
+  window.fetch = async (...args) => {
+    const response = await fetch(...args);
+    if (new URL(response.url).pathname === path) {
+      window.marketGate.held = true;
+      await ready;
+    }
+    return response;
+  };
+}
+
+async function market(page, account, order = 'natural') {
   const search = '.av-market-filter input[type="search"]';
   const category = '.av-market-filter select';
   const card = '.av-market-grid a[href="/dashboard/apps/copywriter"]';
-  await present(page, card);
-  await fill(page, search, 'copywriter');
-  const values = await page.evaluate('[...document.querySelectorAll(' + quote(category + ' option') + ')].slice(1).map(o => o.value)');
-  let selected;
-  for (const value of values) {
-    await page.evaluate('(() => { const field = document.querySelector(' + quote(category) + '); field.value = ' +
-      quote(value) + '; field.dispatchEvent(new Event("change", { bubbles: true })); })()');
-    if (await page.evaluate('!!document.querySelector(' + quote(card) + ')')) { selected = value; break; }
+  const app = expect(await account.call('GET', '/api/apps'), 200, 'market catalog').items.find(item => item.id === 'copywriter');
+  const selected = app?.category || app?.kind;
+  check(selected && selected !== 'all', 'missing copywriter category');
+  const session = '!!document.querySelector(' + quote(balance) + ')';
+  const matches = `query: document.querySelector(${quote(search)})?.value === "copywriter",
+    category: document.querySelector(${quote(category)})?.value === ${quote(selected)},
+    card: document.querySelectorAll(".av-market-grid a").length === 1 &&
+      !!document.querySelector(${quote(card)})?.getClientRects().length`;
+  const state = () => page.evaluate(`({${matches}, session: ${session},
+    restoring: !!document.querySelector(".av-top .av-restoring"),
+    rebuilt: window.marketRoot !== document.querySelector(".av-console"),
+    y: scrollY, maxY: document.documentElement.scrollHeight - innerHeight, clickY: window.marketClickY})`);
+  const trace = {order};
+  await page.size(390, 320);
+  const held = order === 'catalog-first' ? '/api/session' : '/api/apps';
+  const script = order !== 'natural' && await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(${holdMarketResponse})(${quote(held)})`,
+  });
+  try {
+    await page.goto('/dashboard/market');
+    if (script) {
+      await wait(page, 'window.marketGate?.held', 'delayed market response');
+      if (order === 'session-first') {
+        await wait(page, session, 'session before catalog');
+        await page.evaluate('window.marketGate.release()');
+      }
+    }
+    if (order === 'catalog-first') {
+      await contains(page, 'main [aria-busy="true"]', '正在恢复会话', 'catalog arrived during session restore');
+      await page.evaluate('window.marketRoot = document.querySelector(".av-console"); true');
+      trace.pending = await state();
+      check(trace.pending.restoring && !trace.pending.session &&
+        await page.evaluate('!document.querySelector(".av-market-filter, .av-market-grid a")'),
+      'market allowed interaction before actor resolution');
+      await page.evaluate('window.marketGate.release()');
+    }
+    await present(page, card);
+    if (order !== 'catalog-first') await page.evaluate('window.marketRoot = document.querySelector(".av-console"); true');
+    trace.ready = await state();
+    check(trace.ready.session && !trace.ready.restoring, 'market interactive without restored session');
+    await fill(page, search, 'copywriter');
+    await page.evaluate(`(() => { const field = document.querySelector(${quote(category)});
+      field.value = ${quote(selected)}; field.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    trace.filtered = await state();
+    check(trace.filtered.query && trace.filtered.category && trace.filtered.card, 'market filters not applied after paint');
+    trace.before = await page.evaluate(`(() => {
+      document.querySelector(${quote(card)}).addEventListener('click', () => { window.marketClickY = scrollY; }, {once:true});
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      return scrollY;
+    })()`);
+    check(trace.before > 0, 'market test viewport did not produce a nonzero scroll offset');
+    await page.click(card);
+    await pathIs(page, '/dashboard/apps/copywriter');
+    trace.click = await page.evaluate('window.marketClickY');
+    check(trace.click > 0, 'missing nonzero market click position');
+    trace.delta = trace.click - trace.before;
+    await page.click('.av-page > a.av-back[href="/dashboard/market"]');
+    await pathIs(page, '/dashboard/market');
+    await eventually(async () => {
+      const view = trace.returned = await state();
+      return view?.session && view.query && view.category && view.card && view.y > 0 &&
+        Math.abs(view.y - trace.before) <= 4 && Math.abs(view.y - trace.click) <= 4;
+    }, 'market restores session, query, category, card and scroll');
+  } finally {
+    console.log('INFO market', JSON.stringify(trace));
+    if (script) {
+      await page.evaluate('window.marketGate?.release()');
+      await page.cdp('Page.removeScriptToEvaluateOnNewDocument', script);
+    }
   }
-  check(selected, 'copywriter category unavailable');
-  const scroll = await page.evaluate('(() => { window.scrollTo(0, document.documentElement.scrollHeight); return scrollY; })()');
-  check(scroll > 0, 'market test viewport did not produce a nonzero scroll offset');
-  await page.click(card);
-  await pathIs(page, '/dashboard/apps/copywriter');
-  await page.click('.av-page > a.av-back[href="/dashboard/market"]');
-  await pathIs(page, '/dashboard/market');
-  const restored = 'document.querySelector(' + quote(search) + ')?.value === "copywriter" && document.querySelector(' +
-    quote(category) + ')?.value === ' + quote(selected);
-  await wait(page, restored + ' && Math.abs(scrollY - ' + scroll + ') <= 4', 'market restores query, category and scroll');
 }
 
 async function recommendedApp(page, account) {
@@ -416,7 +482,7 @@ async function offlineWorkflows(env, page, report) {
   }
 }
 
-async function templatePath(env, page, context, report, dir) {
+async function templatePath(env, page, context, report, dir, marketOnly) {
   const operator = await operatorLogin(env);
   let invite;
   try { invite = (await issueInvite(operator)).code; }
@@ -441,7 +507,14 @@ async function templatePath(env, page, context, report, dir) {
   await contains(second, balance, '30', 'new tab restored the same session');
   await report('dashboard viewports and collapsed sidebar', () => dashboard(second, dir));
   await report('browser recommends public digital presenter without starting a task', () => recommendedApp(second, account));
-  await report('market restores search, category and scroll', () => market(second));
+  await report('market restores search, category and scroll', () => market(second, account));
+  if (marketOnly) {
+    for (const order of ['session-first', 'catalog-first']) {
+      await report('market ' + order, () => market(second, account, order));
+    }
+    expect(await account.call('DELETE', '/api/session'), 204, 'market session cleanup');
+    return;
+  }
   await report('devices page exposes local pairing and CPU summary entry', async () => {
     await second.size(1440, 900);
     await second.goto('/dashboard/devices');
@@ -513,10 +586,11 @@ async function templatePath(env, page, context, report, dir) {
 async function main() {
   const args = process.argv.slice(2);
   const workflowsOnly = args[0] === 'workflows';
-  if (workflowsOnly) args.shift();
+  const marketOnly = args[0] === 'market';
+  if (workflowsOnly || marketOnly) args.shift();
   const [markerFlag, marker, webFlag, webProfile] = args;
   check(markerFlag === '--instance' && (args.length === 2 || (args.length === 4 && webFlag === '--web-profile')),
-    'usage: node browser.mjs [workflows] --instance MARKER [--web-profile MANAGED_BASENAME]');
+    'usage: node browser.mjs [workflows|market] --instance MARKER [--web-profile MANAGED_BASENAME]');
   const env = await environment({ needWeb: true, marker: approvedMarker(marker), webProfile });
   check(env.capabilities.public_registration_available, 'browser suite requires open synthetic registration');
   let browser;
@@ -538,6 +612,10 @@ async function main() {
       }
       const dir = await outputDirectory('visual-');
       console.log('INFO screenshots under tests/e2e/.local/' + dir.split(/[\\/]/).at(-1));
+      if (marketOnly) {
+        await templatePath(env, page, context, report, dir, true);
+        return;
+      }
       await report('anonymous download explains internal testing and withholds Windows packages and terms',
         () => anonymousDownload(env, page));
       await report('public landing, keyboard scene switch, no demo writes', () => landing(page, dir));

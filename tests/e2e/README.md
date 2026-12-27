@@ -35,6 +35,7 @@ node --test selftest.mjs p34.selftest.mjs path-b-lifecycle.selftest.mjs
 ```powershell
 node api.mjs
 node browser.mjs --instance $approvedInstance
+node browser.mjs market --instance $approvedInstance
 node browser.mjs workflows --instance $approvedInstance
 # 使用关闭注册的隔离实例
 node api.mjs registration-closed
@@ -55,6 +56,17 @@ node api.mjs invite-expiry
 | 聊天 API 边界 | 原始无 `assistant` 的旧 POST 和带 `assistant` 的旧会话及消息载荷返回 `400 invalid_chat_request`，旧代理路由返回 404。主电脑查询公布 `X-Chat-Primary-Device: required`，未绑定时当前列表及创建返回 `409 chat_primary_required`。校验任务列表与积分钱包保持一致。 |
 | 浏览器回归 | 邀请注册与原操作恢复、粘贴归一化、倒计时、刷新与多标签、`/dashboard` 主输入模型选择器不自动选收费模型、免费 CPU 商品文案（余额保持 30）、复制、设备配对与本地摘要入口、退出撤销双标签、重登历史、回执丢失后按原幂等键查询且零扣费、市场返回与视觉四视口。 |
 | 浏览器工作流回归 | `node browser.mjs workflows` 使用独立的新邀请账号，验证 CSV 与知识表单的专用字段、缺原文时阻止提交、500 行 CSV 报告、知识原文前导空行与出处行号，以及商品主题 120/121 Unicode 码点边界。成功时验证真实输出、零扣费（余额不变）和原样历史，历史读取不扣点。 |
+
+### 市场返回定向复验
+
+在干净检出按 [离线手册](../../deploy/README.v2-local.md) 准备锁定包、Go 离线代理、Agents 和回环工具，设置本地 Python 3.10 绝对路径到 `AETHER_V2_PYTHON`。在 `apps/web` 设置 `NEXT_PUBLIC_AUTH_MODE=email-cookie`、`NEXT_PUBLIC_PUBLIC_BEARER=0`、`NEXT_PUBLIC_DISABLE_STUDIO=1`、`CORE_URL=http://127.0.0.1:56880`、`NEXT_TELEMETRY_DISABLED=1` 和 `AETHER_WEB_DIST_DIR=.next-v2-parallel-native`，离线安装后执行 `npm.cmd run build`，同一环境启动 `node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 56881`。从仓库根目录执行 `deploy/Start-AetherHubV2Local.ps1 -Action up -WebPid $webListenerPid`，使用实际监听 PID。进入 `tests/e2e` 后，从本轮证明读取实例。
+
+```powershell
+$approvedInstance = (Get-Content -Raw -LiteralPath ../../deploy/.aether/v2-parallel-native/e2e-instance.json | ConvertFrom-Json).instance
+node browser.mjs market --instance $approvedInstance
+```
+
+定向入口保留邀请登录、刷新、第二标签、四视口和应用推荐，再以 390×320 检查市场。依次覆盖自然加载、会话先到、目录先到。后两种只在当前标签暂缓交付实际响应，不改请求、响应体或服务端时钟。目录先到时检查身份恢复期间没有可编辑的临时筛选器。重绘后核对搜索词、分类和唯一的商品文案卡片。进入详情并点返回市场，滚动位置必须非零，和滚到底时、实际点击时两次记录的偏差均不超过 4 px。诊断只输出时序、布尔值与位置。完整 `browser.mjs` 保留自然加载和后续任务回归。各次启动遵守真实发码窗口，结束后用启动器 stop，关闭本轮 Web。
 
 ## 路径区分与后续真实跨端条件
 
