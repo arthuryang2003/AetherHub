@@ -1,0 +1,10 @@
+【AetherHub】邮箱验证码
+
+你正在注册或登录 AetherHub（deepaichain.net）。
+
+本次验证码为 {{code}}，10 分钟内有效。
+
+请在 AetherHub 验证页面输入验证码。请勿向任何人透露验证码。
+如果你没有发起此次操作，请忽略本邮件。
+
+AetherHub 团队

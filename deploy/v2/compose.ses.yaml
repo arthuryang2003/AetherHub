@@ -1,0 +1,25 @@
+# Overlay only for a fresh, independent SES integration project (Compose >= 2.24.4).
+name: aetherhub-v2-ses
+services:
+  core:
+    networks: !override [private, outbound]
+    environment:
+      CORE_EMAIL_DELIVERY: tencent-ses-integration
+      CORE_EMAIL_LOCAL_SMTP: !reset null
+      CORE_EMAIL_SES_REGION: ap-hongkong
+      CORE_EMAIL_SES_TEMPLATE_ID: ${SES_TEMPLATE_ID:?}
+      CORE_EMAIL_SES_SECRET_ID_FILE: /keys/ses-id
+      CORE_EMAIL_SES_SECRET_KEY_FILE: /keys/ses-key
+      CORE_EMAIL_SES_INTEGRATION_RECIPIENT: ${SES_RECIPIENT:?}
+      CORE_EMAIL_OPERATOR_USERNAME: ${SES_OPERATOR_NAME:-}
+      CORE_EMAIL_OPERATOR_ADDRESS: ${SES_OPERATOR_EMAIL:-}
+  mail: !reset null
+  edge:
+    depends_on: !override
+      web:
+        condition: service_started
+      core:
+        condition: service_started
+    ports: !override ["127.0.0.2:57443:56443"]
+networks:
+  outbound: {}

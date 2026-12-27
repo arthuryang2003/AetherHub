@@ -1,4 +1,4 @@
-"""Package only the Linux binaries and runtime assets for the offline stage."""
+"""Package allowlisted Linux artifacts for isolated staging environments."""
 from pathlib import Path
 import tarfile
 
@@ -33,7 +33,8 @@ def package():
             if path.is_file() and path.suffix not in {".map", ".tsbuildinfo"} and not path.name.startswith("trace"):
                 add(path, "web/" + path.relative_to(WEB).as_posix())
         add(DEPLOY / "Caddyfile.v2-routes", "Caddyfile.v2-routes")
-        for filename in ("Caddyfile.stage", "compose.stage.yaml", "init-stage.py", "verify-stage.py"):
+        for filename in ("Caddyfile.stage", "compose.stage.yaml", "compose.ses.yaml",
+                         "init-stage.py", "verify-stage.py"):
             add(DEPLOY / "v2" / filename, filename)
 
 

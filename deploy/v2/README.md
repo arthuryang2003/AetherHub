@@ -13,8 +13,28 @@
 7. 在部署目录运行 `sudo python3 verify-stage.py`。该检查使用一次性 Linux 节点，验证邮件验证码、缺少邀请码拒绝、邀请注册、会话恢复、配对、跨租户拒绝、CPU 摘要、撤销和退出。测试数据留在隔离库。邮箱遇到 429 时等待限流周期结束，不降低生产限额。
 8. 回滚本项目可运行 `sudo docker compose -f compose.stage.yaml down`，保留数据卷、私有凭据与证书。仅更新 Web 时保留上版 web 目录，切回后以 `up -d --no-deps --force-recreate web` 单独重建该服务。
 
-## 真实邮件与发布
+## 独立的腾讯云邮件联调
 
-- [发信模板](ses-login.html) 使用 `{{code}}`。发信地址为 `login@notify.deepaichain.net`。按 [Core 邮件说明](../../services/core/README.md) 提交模板审核，凭据、收件人和模板编号独立保管。不要把 SecretId、SecretKey、验证码或 Cookie 提交到仓库。
-- 单收件人验收使用全新隔离环境和 `tencent-ses-integration`。先按权限流程准备一次性邀请，再以指定收件人完成收信、验证和重登。测试环境的 Mailpit 成功不能证明腾讯云送达。
-- 公网仅使用 `https://deepaichain.net` 和 `tencent-ses`。准备独立生产数据库、备份、密钥、已获批的节点安装包、发布审批摘要与运维邮箱。核实域名接入条件和原站回退方案后，在现有入口评审合并 [域名路由](../Caddyfile.v2) 和 [公共规则](../Caddyfile.v2-routes)，避免抢占已有 80 或 443 监听。外网验收必须从真实收信开始，直到浏览器显示同一节点的任务回执。
+联调会向真实邮箱发送验证码。需要得到收件人和部署方授权。使用 [纯文本模板](ses-login.txt) 和变量 `{{code}}`，发件地址为 `login@notify.deepaichain.net`。[HTML 版本](ses-login.html) 是备选稿。配置见 [Core 邮件说明](../../services/core/README.md)。
+
+1. 使用 Docker Compose 2.24.4 或更新版本。在全新目录重复构建步骤 1 至 4，使用独立数据库、密钥和 CA。不要复用离线项目的目录、卷或配置。下文所有 Compose 操作都必须同时指定两个文件和独立项目名。
+2. 用安全的凭据传输渠道将仅授权 `ses:SendEmail` 的专用子用户凭据分别写入 `private/keys/ses-id`、`private/keys/ses-key`。文件属主为 `65532:65532`，模式为 `0400`。避免通过命令参数、环境变量、镜像或日志传递密钥。
+3. 在仅 root 可读的服务器 `.env` 中追加 `SES_TEMPLATE_ID` 和 `SES_RECIPIENT`。使用已审核的香港地域模板编号。每次只允许一个收件人。管理员阶段将收件人设为管理员邮箱，同时设置 `SES_OPERATOR_NAME=stage-operator` 和相同的 `SES_OPERATOR_EMAIL`。运行以下命令。
+
+```sh
+dc() { sudo docker compose -p aetherhub-v2-ses -f compose.stage.yaml -f compose.ses.yaml "$@"; }
+dc config --quiet
+dc up -d --pull never
+dc ps
+dc exec -T edge cat /data/caddy/pki/authorities/local/root.crt | sudo tee ses.crt >/dev/null
+curl --noproxy '*' --cacert ses.crt --connect-to 127.0.0.2:56443:127.0.0.2:57443 \
+  https://127.0.0.2:56443/api/capabilities
+```
+
+4. 确认无 Mailpit，只有网关发布在服务器回环 `127.0.0.2:57443`，客户端保持原始 HTTPS 来源 `https://127.0.0.2:56443`。仅为本轮客户端核验并信任此环境的 CA。不要在本项目运行面向 Mailpit 的 `verify-stage.py`。Core 使用额外网络访问 SES，该网络自身不限制出站目的地。
+5. 验证名单外邮箱发码返回 400。管理员用真实收件验证码登录，签发一个一次性邀请码并退出。把 `SES_RECIPIENT` 换成已授权的新用户邮箱，删除两个 `SES_OPERATOR_*` 配置项。用 `dc up -d --no-deps --force-recreate --pull never core` 切换阶段，保留数据库。再次核对收件限制。用新用户真实验证码和邀请码注册，核对会话、余额、节点配对和任务回执，撤销测试设备并退出。不要保存明文邀请码、验证码或会话。
+6. 停用时用 `dc down` 保留数据卷。按保留策略回收权限与测试数据。联调环境不得接入公网。
+
+## 生产发布
+
+公网仅使用 `https://deepaichain.net` 和 `tencent-ses`。准备独立生产数据库、备份、密钥、已获批的节点安装包、发布审批摘要与运维邮箱。核实域名接入条件和原站回退方案后，在现有入口评审合并 [域名路由](../Caddyfile.v2) 和 [公共规则](../Caddyfile.v2-routes)，避免抢占已有 80 或 443 监听。外网验收必须从真实收信开始，直到浏览器显示同一节点的任务回执。
