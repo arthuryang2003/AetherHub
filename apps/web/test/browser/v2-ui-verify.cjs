@@ -736,6 +736,25 @@ async function main() {
     assert.equal(inferenceCount(), posts, 'status refresh is read-only');
     console.log('PASS task status: running to completed without leaving the composer');
 
+    mock.setPrimaryBound(false);
+    for (const [w, h] of viewports) {
+      await page.size(w, h);
+      await page.goto(origin + '/dashboard/chat/gpt');
+      await page.until('!!document.querySelector(".av-chat-status-strip .av-chip-accent")', 'temporary chat is available');
+      await page.evaluate('document.querySelector(".av-primary-toggle").click()');
+      await page.click('历史');
+      await page.until('!!document.querySelector(".av-primary-expand") && !!document.querySelector(".av-chat-history-drawer")', 'both panels open');
+      await page.click('开启临时聊天');
+      await page.until('!document.querySelector(".av-primary-expand, .av-chat-history-drawer") && !!document.querySelector(".av-chat-warning .av-primary")', 'temporary mode closes panels');
+      await assertInViewportAndClickable(page, '.av-chat-warning .av-primary', `confirm-temporary-${w}x${h}`);
+      assert.equal(await page.evaluate('document.querySelector("#av-chat-prompt").disabled'), true);
+      await page.click('确认开启临时聊天');
+      await page.until('document.querySelector(".av-primary-toggle [role=status]")?.innerText.includes("临时聊天（仅本页保留）")', 'temporary mode confirmed');
+      await assertInViewportAndClickable(page, '#av-chat-prompt', `temporary-${w}x${h}`);
+    }
+    assert.equal(inferenceCount(), posts, 'opening temporary mode must not send');
+    console.log('PASS temporary chat confirmation and composer with both panels expanded at all 4 sizes');
+
     await page.close();
     console.log(`ALL STRICT-CONTRACT V2 FIXTURE VERIFICATION PASSED. Evidence: ${evidence}`);
   } finally {
