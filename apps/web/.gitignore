@@ -4,3 +4,5 @@ node_modules/
 *.tsbuildinfo
 .env*.local
 next-env.d.ts
+/test/evidence/v2-batch/
+/test/visual/shots/

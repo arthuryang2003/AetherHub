@@ -2,6 +2,13 @@
 
 本文是系统边界与目标架构，不等同于生产部署说明。版本状态见 [PROGRESS.md](PROGRESS.md)；自有算力决策见 [ADR-0001](docs/adr/0001-user-owned-gpu.md)。
 
+## 2.0 本地运行边界
+
+- **普通回环环境**　浏览器通过 `https://127.0.0.2:56443` 进入 Caddy。同源页面由 Next.js 提供，API 转交 Go Core。Core 校验精确 Origin、邮箱会话与租户，在独立 PostgreSQL 中管理邀请、账号、钱包和任务历史。验证码仅交给本机 Mailpit。Web、Core 和 Agents 的回环端口及实例证明见 [Windows 手册](deploy/README.v2-local.md)。
+- **平台 CPU 应用**　商品文案、CSV 分析和知识检索通过 Core 运行接口使用本地 Agents，预算与支出均为零。请求有幂等键，回执丢失后用原键只读查询。独立的固定设备任务通过节点领取并返回回执。见 [2.0 核心契约](contracts/aetherhub-2.0-core.md)和[节点契约](contracts/nodes.md)。
+- **主电脑历史**　设备配对后还须本机同意聊天存储、声明 `chat-history-v1` 并在网页选为主电脑。Core 持久化绑定元数据，在内存中限时中转历史操作，正文和标题由选定节点在 Windows 用户范围内用 DPAPI 保护。换绑阻断旧请求与迟到回执。临时对话只留在当前页，恢复后手动保存不再发起推理。见[主电脑聊天契约](contracts/chat-history-v1.md)。
+- **模型与算力**　普通环境禁用模型外发与推理。独立 `.3` 环境使用进程内模型夹具和合成账本，与[模型推理](contracts/model-inference.md)、真实供应商接入和 GPU 渲染分开验证。以下为保留的自有 GPU 架构目标。
+
 ## 控制面与执行面
 
 ```mermaid
@@ -17,7 +24,7 @@ flowchart LR
   N <-->|"受限本机进程通信"| R
 ```
 
-- [`apps/web`](apps/web/) 提供 Next.js 商店、登录、节点管理与媒体播放；[`services/core`](services/core/) 是身份、租户、业务数据、调度、租约和会话状态的权威来源。公网入口代理与拓扑见 [生产手册](deploy/README.public-ip.md)，数据库不暴露给浏览器或节点。
+- [`apps/web`](apps/web/) 提供 Next.js 商店、登录、节点管理与媒体播放；[`services/core`](services/core/) 是身份、租户、业务数据、调度、租约和会话状态的权威来源。数据库不暴露给浏览器或节点。生产入口与拓扑手册未随离线源码提供。
 - [`apps/node`](apps/node/) 管授权后的设备凭据、心跳、能力、领取和清理；[`services/worker/gpu/livetalking`](services/worker/gpu/livetalking/) 提供固定本机后端。节点只需向外发起 HTTPS，不接受公网入站；渲染器不持有站点凭据。硬件盒子可替换节点载体，不改变设备认证和能力协议。
 - [`services/agents`](services/agents/) 的辅助与模型调用和 GPU 调度分离。可按环境单独授权 API，不因注册、配对或运行 LiveTalking 获取模型权限。`apps/studio` 及旧适配器用于私有预览或历史兼容，不是正式商店的调度路径。
 
@@ -48,6 +55,6 @@ flowchart LR
 ### 自有算力联合验收
 
 1. **发布边界：** 账号候选独立发布和回滚；商店、Core、节点及入口用冻结版本联合验收，达标后才能单独批准启用，不用 CPU-only 包替代。
-2. **安装与平台：** Windows 和 Linux 分别验证用户级安装与原生运行；区分原生、WSL 和仅构建。前置件核对固定来源、版本、长度与校验值，支持校验后的离线安装，验证后才激活。Windows 语音依赖独立获取，不随包分发；接单期间不安装或修改系统驱动，实际 CUDA、语音及清理通过后才通告能力。详见 [节点安装](apps/node/README.md) 与 [节点部署验收](deploy/README.node-cuda-candidate.md)。
+2. **安装与平台：** Windows 和 Linux 分别验证用户级安装与原生运行；区分原生、WSL 和仅构建。前置件核对固定来源、版本、长度与校验值，支持校验后的离线安装，验证后才激活。Windows 语音依赖独立获取，不随包分发；接单期间不安装或修改系统驱动，实际 CUDA、语音及清理通过后才通告能力。详见 [节点安装](apps/node/README.md)。内部节点部署验收手册未随离线源码提供。
 3. **真实链路：** 两个账号分别授权，确认归属隔离及无合格节点不派单；实际 NVIDIA 设备运行至少两场，其中一场超过 30 秒，验证真实音视频、打断无旧帧、停止/断联/撤销后的清理。无回执只能显示未确认释放。合成媒体、免费演示或 CPU 自测不算通过。
 4. **入口与回滚：** 使用隔离 PostgreSQL 和实际 HTTPS 转发验证权限、无缓存流、取消传播、故障关闭、无回退与回滚。候选测试不等于生产或用户验收；已完成证据与限制见 [进度与交接](PROGRESS.md)。

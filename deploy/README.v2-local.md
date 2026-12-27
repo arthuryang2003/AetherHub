@@ -1,6 +1,6 @@
 # AetherHub 2.0 Windows 隔离联调
 
-从 AetherHub 仓库根目录执行。启动器复用已有的 Windows PostgreSQL、Mailpit、Caddy、Go 和 Agents 虚拟环境。Go 以已有模块下载缓存为只读离线代理。各环境的构建输出、数据库、邮箱与证书位于 `deploy/.aether/` 下各自的运行根。
+从 AetherHub 仓库根目录执行。第一次运行按[Windows 离线启动](../README.md#windows-离线启动)分窗口操作。启动器使用本检出的 Windows PostgreSQL、Mailpit、Caddy、Go 和 Agents 虚拟环境。Go 以已有模块下载缓存为只读离线代理。各环境的后端构建输出、数据库、邮箱与证书位于 `deploy/.aether/` 下。
 
 ## 离线启动前
 
@@ -30,8 +30,16 @@ $env:AETHER_V2_PYTHON = 'C:\Tools\Python310\python.exe'
 
 从仓库根目录运行 [装配脚本](prepare-v2-offline.py)。`$source` 指向另一个获准只读的本地分发源，布局须与下方相同。`$npmSource` 是包含 `_cacache` 的实际目录，使用解析后的本地路径。`$python39` 为兼容本批 Agents 二进制的 Windows x64 Python 3.9.12，启动器仍用 Python 3.10.x。Web 使用已安装的 Node.js 22 和 npm 10。只在没有现有 `node_modules`、`.venv` 或运行数据的新检出执行。
 
+下列命令直接调用 Python，装配时即使有 `py` 也要填写解释器路径。按提示输入已有的本地绝对路径，不带引号，不用目录联接或符号链接。
+
 ```powershell
+$env:AETHER_V2_PYTHON = Read-Host 'Absolute path to Python 3.10 python.exe'
+$python39 = Read-Host 'Absolute path to Python 3.9.12 python.exe'
+$source = Read-Host 'Approved offline source root containing deploy and services'
+$npmSource = Read-Host 'Approved npm cache directory containing _cacache'
 $tool = 'deploy/prepare-v2-offline.py'
+& $env:AETHER_V2_PYTHON -I -B -S -c 'import sys; sys.exit(sys.version_info[:2] != (3, 10))'
+if ($LASTEXITCODE) { throw 'Python 3.10 required' }
 $env:TEMP = (New-Item -ItemType Directory -Force deploy/.aether/tmp).FullName
 $env:TMP = $env:TEMP
 foreach ($part in 'infra', 'go') {
@@ -44,6 +52,7 @@ if ($LASTEXITCODE) { throw 'Failed to prepare Agents' }
 if ($LASTEXITCODE) { throw 'Failed to seed npm cache' }
 $env:npm_config_cache = (Resolve-Path deploy/.aether/npm).Path
 $env:npm_config_offline = 'true'
+$env:npm_config_update_notifier = 'false'
 $env:NEXT_TELEMETRY_DISABLED = '1'
 npm.cmd --prefix apps/web ci --offline --ignore-scripts --no-audit --no-fund
 if ($LASTEXITCODE) { throw 'Offline Web installation failed' }
@@ -75,12 +84,14 @@ if ($LASTEXITCODE) { throw 'Offline Web installation failed' }
 | 合成数据 PostgreSQL | `127.0.0.1:56432`，Core 独立库 `aetherhub_v2` |
 
 ```powershell
+# 可选的独立检查，依次执行，不启动常驻环境
 .\deploy\Start-AetherHubV2Local.ps1 -Action infra
+if ($LASTEXITCODE) { throw 'Infrastructure check failed' }
 .\deploy\Start-AetherHubV2Local.ps1 -Action verify
-.\deploy\Start-AetherHubV2Local.ps1 -Action up -WebPid $webListenerPid
-# 在另一个窗口发出停止请求
-.\deploy\Start-AetherHubV2Local.ps1 -Action stop
+if ($LASTEXITCODE) { throw 'Backend check failed' }
 ```
+
+日常使用按[构建并启动 Web](../README.md#构建并启动-web)、[核实监听并启动普通环境](../README.md#核实监听并启动普通环境)、[邀请登录与免费 CPU 应用](../README.md#邀请登录与免费-cpu-应用)、[停服](../README.md#停服及独立场景)操作。手册中的 `stop` 仅关闭启动器管理的服务，外部 Web 由其启动者单独停止。
 
 `infra` 每次初始化独立 PostgreSQL 和 Mailpit，使用合成 Core/Web 上游测试 Caddy。`verify` 在各自的隔离库测试邀请注册、关闭注册、验证码锁定重启、Cookie、机器接口及免费模板。两项检查共用检查端口，须依次运行。`up` 在前台运行并复用 `local-dev` 数据。新邮箱须持有效邀请码。使用 `-RegistrationClosed` 时仅已有邮箱能收码。旧的 Compose 文件使用独立旧配置及数据目录。
 

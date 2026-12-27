@@ -1,8 +1,86 @@
-# AetherHub｜自有算力应用平台
+# AetherHub｜2.0 本地离线候选
 
 **文档入口：** [开发规范](AGENTS.md) · [产品定义](PROJECT.md) · [系统架构](ARCHITECTURE.md) · [当前进度](PROGRESS.md) · [文档索引](docs/README.md)
 
-## 现网与接手边界
+## Windows 离线启动
+
+**v2.0.0-alpha.1 尚未发布，用户未验收。** 先从普通 `.2` 环境体验邀请注册、应用市场、免费 CPU 任务与历史。无需 GPU、设备配对、真实邮箱或模型密钥。下方的 `scripts/dev.ps1`、Compose 和固定演示账号只适用于旧原型。
+
+### 准备离线输入
+
+交付内容是源码、锁文件、[装配脚本](deploy/prepare-v2-offline.py)和启动器。**仅有 Git 检出无法离线安装。** 在隔离的 Windows x64 测试环境中准备短、全 ASCII、可写的干净检出，使用三个 PowerShell 窗口，均从同一仓库根目录开始。只允许本机回环，使用合成资料。不要复制其他实例的运行目录、数据库、凭据、虚拟环境或 `node_modules`。
+
+在窗口 A 按[离线启动前](deploy/README.v2-local.md#离线启动前)核对 Node.js 22、npm 10、Python 3.10、Agents 用 Python 3.9.12、Chrome 或 Edge，另备已核准的 PostgreSQL、Mailpit、Caddy、Go 分发包、Go 模块、Agents 包和 npm 缓存。执行手册中[干净检出装配](deploy/README.v2-local.md#在干净检出中装配已核准的依赖)的完整命令块，直至锁定的 Web 依赖离线安装成功。缺包、摘要不符或目录冲突时停止，不切换到联网安装。
+
+### 构建并启动 Web
+
+继续在窗口 A 执行。构建和运行保持同一配置，Core 上游是 56880，Web 只监听 56881。记下命令打印的 PowerShell 进程号，保持窗口运行。
+
+```powershell
+$env:NEXT_PUBLIC_AUTH_MODE = 'email-cookie'
+$env:NEXT_PUBLIC_PUBLIC_BEARER = '0'
+$env:NEXT_PUBLIC_DISABLE_STUDIO = '1'
+$env:CORE_URL = 'http://127.0.0.1:56880'
+$env:NEXT_TELEMETRY_DISABLED = '1'
+$env:AETHER_WEB_DIST_DIR = '.next-v2-parallel-native'
+Set-Location -LiteralPath apps/web
+npm.cmd run build
+if ($LASTEXITCODE) { throw 'Web build failed' }
+Write-Output "Web shell PID = $PID"
+node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 56881
+```
+
+### 核实监听并启动普通环境
+
+等 Web 就绪后，在窗口 B 指定同一个 Python 3.10 可执行文件。输入窗口 A 的 PowerShell 进程号仅用于核对归属，传给启动器的是实际监听的 Node 进程号。若端口被占用或归属不符，先停止启动并排查，不接管其他实例。
+
+```powershell
+$env:AETHER_V2_PYTHON = Read-Host 'Absolute path to Python 3.10 python.exe'
+$webShell = [int](Read-Host 'Web shell PID from window A')
+$listeners = @(Get-NetTCPConnection -State Listen -LocalPort 56881 -ErrorAction Stop)
+if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1') { throw 'Unexpected Web listener' }
+$webListenerPid = $listeners[0].OwningProcess
+$webProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $webListenerPid"
+if ($webProcess.Name -ne 'node.exe' -or $webProcess.ParentProcessId -ne $webShell) { throw 'Wrong Web owner' }
+.\deploy\Start-AetherHubV2Local.ps1 -Action up -WebPid $webListenerPid
+```
+
+等窗口 B 输出 `READY`。浏览器唯一入口是 `https://127.0.0.2:56443`。不要直连 Web 上游登录。启动器核对监听、HTTPS 和本地依赖后发布短期实例证明。普通环境使用独立的 `local-dev` 数据，重启会保留历史。
+
+### 邀请登录与免费 CPU 应用
+
+建议先在窗口 C 运行已有的[浏览器工作流](tests/e2e/README.md#本地正式联调)。它读取当前证明，用本轮 CA 校验 HTTPS 并固定服务器公钥，在临时浏览器里自动完成合成邀请注册和三项免费任务，无需修改系统证书信任。
+
+```powershell
+$proofPath = 'deploy/.aether/v2-parallel-native/e2e-instance.json'
+$proof = Get-Content -LiteralPath $proofPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($proof.origin -ne 'https://127.0.0.2:56443' -or !$proof.pids.web) { throw 'Missing local Web proof' }
+$approvedInstance = $proof.instance
+Push-Location -LiteralPath tests/e2e
+try { node browser.mjs workflows --instance $approvedInstance } finally { Pop-Location }
+if ($LASTEXITCODE) { throw 'Offline browser workflow failed' }
+```
+
+也可在能验证本轮 CA 的隔离浏览器中手动体验。遇到证书错误请停止，按[联调手册](deploy/README.v2-local.md#联调)核对 CA 和入口，勿忽略告警。
+
+1. 用合成管理员 `operator@example.test` 登录，在本机 Mailpit（`http://127.0.0.1:56825`）收验证码。进入「积分与账单」点「签发邀请码」，仅供本次注册使用。退出管理员会话。
+2. 换一个全新的 `@example.test` 地址，在 Mailpit 收码并填写一次性邀请码。已有账号重新登录只需邮箱验证码。邀请码有效期 24 小时。每个来源每十分钟最多发码三次，自动和手动操作共享额度，限流时按 `Retry-After` 等待。
+3. 在市场打开「商品文案助手」并填写合成商品描述。进入「CSV 数据洞察」填写分析主题并粘贴带表头的 CSV。进入「知识检索摘要」填写问题并粘贴包含答案的原文。每次核对「免费执行」「不冻结也不扣除积分」再确认。检查任务结果、历史详情及钱包，余额和可用额应保持不变。仅使用合成内容，勿保存验证码、邀请码或 Cookie。
+
+### 停服及独立场景
+
+在窗口 C 执行以下命令。等窗口 B 确认服务退出并撤下证明，再在窗口 A 用 `Ctrl+C` 停止自己启动的 Web。关闭临时浏览器，运行资料留在隔离环境内。
+
+```powershell
+$env:AETHER_V2_PYTHON = Read-Host 'Absolute path to Python 3.10 python.exe'
+.\deploy\Start-AetherHubV2Local.ps1 -Action stop
+```
+
+**可选的 `.3` 环境** 使用[独立模型夹具](deploy/README.v2-local.md#3-模型与-windows-节点联验)、另一套端口、构建、数据库和 CA。模型响应和计费均为合成。原生 Path B 还需获准的独立 Windows 标准测试用户或测试 VM、[绑定本轮 CA 的专用节点构建](apps/node/README.windows-host.md#浏览器与原生-cpu-节点交接)、配对和单独的聊天存储同意。仅修改 `LOCALAPPDATA` 无法隔离 DPAPI。原生全链路、真实模型、下载及 GPU 均不在上述步骤内。
+
+## 历史发布与接手边界
+
+以下保留先前版本与架构记录，不代表 2.0 的当前部署状态。离线体验到上一步结束。
 
 [公网入口](https://43.142.18.248:18443/) 在本次只读核验时运行 `3696fe37fa7b5e6d`，HTTPS 加载正常，登录与注册入口可见；本次未创建公网测试账号。`7e88ef48280cb7c7` 是仅账号首发候选，使用原数据库并追加迁移 8–10；隔离验收不等于上线。发布管理员应使用现有受保护的审批、发布锁、备份和应用回滚流程，仅对批准的冻结镜像和配置切换。仓库中的候选脚本、文档和已通过的隔离 QA 均不是批准，不应从当前业务分支重建被冻结的镜像。
 
@@ -20,7 +98,7 @@
 
 [自有算力联合验收](ARCHITECTURE.md#自有算力联合验收) · [当前交付状态](PROGRESS.md)。
 
-## 本地原型的验证范围
+## 旧本地原型的验证范围
 
 商店、客户实例、任务、模拟账本与站内工作台可在本地联调。停止任务保留配置。默认使用单机状态文件，可选 PostgreSQL 仅保存原型状态。
 
@@ -28,7 +106,7 @@
 
 更广泛的账号身份验证、应用审核及更多类型的节点应用可以单独演进。现有非现金积分不等同于真实支付；自有设备的 GPU 执行不会产生平台租赁费用。
 
-## 本地启动与验证（开发环境）
+## 旧原型开发环境（仅限旧版）
 
 目录里的文案和数字人分别用于观察表单提交与持续交互，不代表商店的品类范围。演示时可先用“给一款户外水杯写商品介绍”查看推荐与预填，再对比下列控制台操作。完成后切换商户，核对另一账户是否能看到刚才的实例和账单。仓库接入可用 `https://github.com/assafelovic/gpt-researcher` 测试公开元数据初筛。
 
@@ -40,7 +118,7 @@ Copy-Item .env.example .env  # 可选，默认不连接外部服务
 .\scripts\dev.ps1
 ```
 
-打开 http://localhost:3000 。使用 `merchant-a` / `merchant-a-demo` 登录；切换到 `merchant-b` / `merchant-b-demo` 可验证商户乙不会看到商户甲的实例与历史。固定账号与演示钱包仅用于本地，不应将该环境开放到公网。
+打开 http://localhost:3000 。使用 `merchant-a` / `merchant-a-demo` 登录；切换到 `merchant-b` / `merchant-b-demo` 可验证商户乙不会看到商户甲的实例与历史。固定账号与演示钱包仅用于旧版本地原型，2.0 邮箱模式禁用这些账号，不应将演示环境开放到公网。
 
 1. 从应用商店打开 **数字人直播工作台**，创建直播间并保存商品与话术。
 2. 在独立控制台内点击播报，查看原创建模动画、字幕和浏览器语音；也可打断。试播不创建账单。可用语音取决于浏览器和系统。
@@ -55,7 +133,7 @@ Copy-Item .env.example .env  # 可选，默认不连接外部服务
 
 ## 历史私有预览：上游 LiveTalking 适配
 
-[旧 WebRTC 适配和原型积分口径](docs/archive/legacy-livetalking.md)仅供历史参考，不是应用商店的自有节点启动方式或回退方案。现行设计见 [系统架构](ARCHITECTURE.md)。
+旧 WebRTC 适配和原型积分说明未随离线源码提供。[旧试用契约](contracts/livetalking-trial.md)仅供历史参考，不作为应用商店的自有节点启动方式或回退方案。现行设计见 [系统架构](ARCHITECTURE.md)。
 
 ## 目录与验证
 
