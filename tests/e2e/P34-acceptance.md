@@ -4,6 +4,14 @@
 
 ## 复验入口
 
+### 2.0 候选重放复核
+
+在 `tests/e2e` 运行 `node --test --test-name-pattern="rename replay|isolated memory node|switch assertion" p34.selftest.mjs`。另在 `services/core` 使用离线 Go 运行 `go test -count=1 -run '^TestNormalizeChatRenameReplayPrecision$' -v ./internal/core`。两者只使用固定合成样例和内存设备。
+
+正式复验依次运行下方 protocol、browser-switch。丢失 rename 回执后，设备收到相同操作 ID 和完全相同的命令字段，重放结果必须与第一次提交原样一致。Core 返回的六个字段中，只有创建、更新时间允许不同的 RFC3339 等值表示，精度最多九位小数，按整数纳秒核对。人工重放后仍是版本 3，消息不变。仅记录差异字段名、类型、版本和时间精度或差值。必须继续验证双浏览器改绑、旧请求 409、旧回执 404 和新设备隔离。
+
+### 基础检查与实例命令
+
 从 `AetherHub/tests/e2e` 执行，Node.js 22。
 
 ```powershell

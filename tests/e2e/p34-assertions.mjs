@@ -46,6 +46,61 @@ export function commandFields(value, account, assistant, operation, input, now =
   'claimed operation fields differ from the browser request');
 }
 
+// Go time.Time emits RFC3339Nano without trailing fractional zeros. Parse the
+// calendar and the fraction separately so that no nanoseconds are discarded.
+function instant(value, field) {
+  const match = typeof value === 'string' &&
+    /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(Z|([+-])(\d\d):(\d\d))$/i.exec(value);
+  check(match, field + ' invalid timestamp type=' + typeof value);
+  const [, year, month, day, hour, minute, second, fraction = '', , sign, oh = '00', om = '00'] = match;
+  const date = new Date(0);
+  date.setUTCFullYear(+year, +month - 1, +day);
+  check(date.getUTCFullYear() === +year && date.getUTCMonth() === +month - 1 && date.getUTCDate() === +day &&
+    +hour < 24 && +minute < 60 && +second < 60 && +oh < 24 && +om < 60, field + ' invalid calendar or offset');
+  const offset = (sign === '-' ? -1 : 1) * (+oh * 60 + +om);
+  const seconds = date.getTime() / 1000 + (+hour * 60 + +minute - offset) * 60 + +second;
+  return {ns: BigInt(seconds) * 1000000000n + BigInt(fraction.padEnd(9, '0')), precision: fraction.length};
+}
+
+const summaryKeys = ['id', 'assistant', 'title', 'version', 'created_at', 'updated_at'];
+
+function checkShape(row, label) {
+  check(row && typeof row === 'object' && !Array.isArray(row), label + ' summary type=' + typeof row);
+  for (const key of summaryKeys) {
+    check(Object.hasOwn(row, key), label + ' missing ' + key);
+    check(typeof row[key] === (key === 'version' ? 'number' : 'string'), label + ' ' + key + ' type=' + typeof row[key]);
+  }
+  check(Object.keys(row).length === summaryKeys.length, label + ' unexpected field');
+}
+
+export function deviceReplay(saved, replay) {
+  checkShape(saved, 'saved');
+  checkShape(replay, 'replay');
+  const changed = summaryKeys.filter(key => saved[key] !== replay[key]);
+  const versions = changed.includes('version') ? ' versions=' + saved.version + '/' + replay.version : '';
+  check(isDeepStrictEqual(saved, replay), 'device replay changed fields=' + changed.join(',') + versions);
+}
+
+export function coreReplay(device, core, id, title) {
+  checkShape(device, 'device');
+  checkShape(core, 'Core');
+  check(scope.test(device.id), 'invalid device summary id');
+  for (const [key, expected] of Object.entries({id, title, assistant: 'gpt', version: 3})) {
+    const versions = key === 'version' ? ' versions=' + device.version + '/' + core.version : '';
+    check(device[key] === expected && core[key] === expected, 'rename mismatch ' + key + versions);
+  }
+  let created;
+  for (const key of ['created_at', 'updated_at']) {
+    const a = instant(device[key], key);
+    const b = instant(core[key], key);
+    const diagnostic = key + ' precision=' + a.precision + '/' + b.precision + ' delta_ns=' + (b.ns - a.ns);
+    check(a.ns === b.ns, diagnostic);
+    if (device[key] !== core[key]) console.log('INFO rename replay ' + diagnostic);
+    if (key === 'created_at') created = a.ns;
+    else check(a.ns >= created, 'updated_at precedes created_at');
+  }
+}
+
 export function summaryFields(value, assistant, version, title, id) {
   check(value && scope.test(value.id ?? '') && value.assistant === assistant && value.version === version &&
     value.title === title && (id === undefined || value.id === id) && Number.isFinite(Date.parse(value.created_at)) &&

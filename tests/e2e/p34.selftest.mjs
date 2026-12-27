@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { rejectLegacyChat } from './api.mjs';
 import { approvedMarker, inspectSockets, mailbox, managedProfile, primaryHeader, syntheticAddress, validateInstance } from './common.mjs';
 import { claimOperation, rejectedGuard, switchBinding } from './p34.mjs';
-import { assistants, commandFields, heartbeatFields, memoryNode, noAccountFields, recentPage, summaryFields }
+import { assistants, commandFields, coreReplay, deviceReplay, heartbeatFields, memoryNode, noAccountFields, recentPage, summaryFields }
   from './p34-assertions.mjs';
 
 const marker = 'a'.repeat(32);
@@ -253,10 +253,69 @@ test('isolated memory node retains operation receipts before version checks and 
   assert.equal(execute('append', { ...append, messages: [{ role: 'user', content: 'different' }] }).error.code, 'operation_conflict');
   const detail = execute('get', { conversation_id: first.id, limit: 10 }).result;
   assert.equal(detail.messages.length === 1 && detail.messages[0].content === message, true);
-  const deletion = { ...base, expected_version: 2, operation_id: 'delete' };
+  const rename = { ...base, expected_version: 2, operation_id: 'rename', title: title + '-edit' };
+  const saved = execute('rename', rename).result;
+  const replay = execute('rename', rename).result;
+  deviceReplay(saved, replay);
+  coreReplay(saved, replay, first.id, rename.title);
+  assert.equal(execute('rename', { ...rename, title }).error.code, 'operation_conflict');
+  const after = execute('get', { conversation_id: first.id, limit: 10 }).result;
+  assert.equal(after.version, 3);
+  assert.equal(after.messages.length, 1);
+  const deletion = { ...base, expected_version: 3, operation_id: 'delete' };
   assert.equal(Object.keys(execute('delete', deletion).result).length, 0);
   assert.equal(Object.keys(execute('delete', deletion).result).length, 0);
   assert.equal(execute('get', { conversation_id: first.id, limit: 10 }).error.code, 'not_found');
+});
+
+const savedRename = {
+  id: 'c_test', assistant: 'gpt', title, version: 3,
+  created_at: '2026-01-01T00:00:00.120Z', updated_at: '2026-01-01T00:00:01.400Z',
+};
+
+test('rename replay allows only equivalent Core RFC3339 timestamps, with nanosecond precision', () => {
+  const created_at = '2026-01-01T00:00:00.12Z';
+  const updated_at = '2026-01-01T00:00:01.4Z';
+  for (const changes of [{created_at}, {updated_at}, {created_at, updated_at},
+    {created_at: '2026-01-01T08:00:00.120000000+08:00', updated_at: '2025-12-31T19:00:01.4-05:00'}]) {
+    const normalized = {...savedRename, ...changes};
+    coreReplay(savedRename, normalized, savedRename.id, title);
+    assert.throws(() => deviceReplay(savedRename, normalized), /device replay changed/);
+  }
+  for (const [source, expected] of [['.000Z', 'Z'], ['.123Z', '.123Z'], ['.123000001Z', '.123000001Z']]) {
+    const row = {...savedRename, updated_at: '2026-01-01T00:00:01' + source};
+    coreReplay(row, {...row, updated_at: '2026-01-01T00:00:01' + expected}, row.id, title);
+  }
+  for (const field of ['created_at', 'updated_at']) {
+    const changed = {...savedRename, [field]: savedRename[field].replace('Z', '000001Z')};
+    assert.throws(() => coreReplay(savedRename, changed, savedRename.id, title), /delta_ns=1$/);
+  }
+});
+
+test('rename replay rejects invalid or reversed times even when both sides agree', () => {
+  for (const bad of ['2026-01-01T00:00:01.1234567890Z', '2026-02-29T00:00:01Z', '2026-01-01T24:00:00Z',
+    '2026-01-01T00:00:01+24:00', '2026-01-01T00:00:01+01:60', '2026-01-01T00:00:01',
+    '2026-01-01T00:00:01.Z', '2026-01-01T00:00:00.119999999Z', '', null, 0]) {
+    const row = {...savedRename, updated_at: bad};
+    assert.throws(() => coreReplay(row, row, row.id, title), /updated_at/);
+  }
+});
+
+test('rename replay rejects changed fields and shape without printing private values or unknown keys', () => {
+  const invalid = [{id: 'other'}, {assistant: 'general'}, {title: message}, {version: 2}, {version: 4},
+    {version: '3'}, {id: [savedRename.id]}, {[message]: title}].map(change => ({...savedRename, ...change}));
+  for (const key of Object.keys(savedRename)) {
+    const missing = {...savedRename};
+    delete missing[key];
+    invalid.push(missing);
+  }
+  const safe = err => ![title, message, savedRename.id].some(value => err.message.includes(value));
+  for (const row of invalid) {
+    assert.throws(() => deviceReplay(savedRename, row), safe);
+    assert.throws(() => coreReplay(savedRename, row, savedRename.id, title), safe);
+    assert.throws(() => coreReplay(row, savedRename, savedRename.id, title), safe);
+    assert.throws(() => coreReplay(row, row, savedRename.id, title), safe);
+  }
 });
 
 test('recent feed rejects private canaries, chat items, live credentials and fabricated release timestamps', () => {

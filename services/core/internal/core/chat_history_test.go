@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,23 @@ import (
 	"testing"
 	"time"
 )
+
+func TestNormalizeChatRenameReplayPrecision(t *testing.T) {
+	cmd := chatHistoryCommand{Operation: chatOpRename, Assistant: "gpt", ConversationID: "c_test", Title: "synthetic", ExpectedVersion: 2}
+	for _, tc := range []struct{ in, out string }{
+		{".120", ".12"}, {".000", ""}, {".123", ".123"}, {".123000001", ".123000001"},
+	} {
+		raw := fmt.Sprintf(`{"id":"c_test","assistant":"gpt","title":"synthetic","version":3,"created_at":"2026-01-01T00:00:00%sZ","updated_at":"2026-01-01T00:00:01%sZ"}`, tc.in, tc.in)
+		value, ok := normalizeChatResult(cmd, json.RawMessage(raw))
+		if !ok {
+			t.Fatal("valid rename rejected")
+		}
+		out, err := json.Marshal(value)
+		if err != nil || string(out) != strings.ReplaceAll(raw, tc.in+"Z", tc.out+"Z") {
+			t.Fatalf("unexpected rename serialization for precision %s", tc.in)
+		}
+	}
+}
 
 const (
 	chatTestPrimary = "/api/chat/primary-device"

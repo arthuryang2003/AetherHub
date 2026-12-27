@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { existingJointAccount, invitedAccount, operatorLogin, rejectLegacyChat, runPages } from './api.mjs';
 import { approvedMarker, check, cookieName, environment, eventually, expect, finishAudit, primaryHeader, safeFailure, sleep, token } from './common.mjs';
 import { launch } from './chromium.mjs';
-import { assistants, chatCapability, commandFields, conversations, gpuCapability, heartbeatFields, memoryNode,
+import { assistants, chatCapability, commandFields, conversations, coreReplay, deviceReplay, gpuCapability, heartbeatFields, memoryNode,
   noAccountFields, poll, primary, privateResponse, recentPage, result, summaryFields } from './p34-assertions.mjs';
 
 const operationID = () => 'op_' + token();
@@ -290,11 +290,15 @@ async function storage(env, owner, peer, devices, inFlight, canaries, browserPai
   expect(await base.call(result, { request_id: renameCmd.request_id, ...savedWithoutReceipt }),
     404, 'expired receipt rejected', 'chat_request_gone');
   expect(await base.call(poll, { wait_seconds: 0 }), 204, 'write was not automatically replayed');
-  const retry = await relay(owner, base, inFlight, {
-    operation: 'rename', method: 'PATCH', suffix, body: rename, fields: { conversation_id: gpt.id, ...rename }, status: 200,
-  });
-  check(isDeepStrictEqual(retry, savedWithoutReceipt.result), 'manual same-ID replay did not return the committed version');
-  summaryFields(retry, 'gpt', 3, rename.title, gpt.id);
+  const retry = beginChat(owner, base, inFlight, 'PATCH', chat('gpt', suffix), rename);
+  const replayCmd = await claimOperation(base, 'gpt', 'rename', { conversation_id: gpt.id, ...rename });
+  const replay = base.execute(replayCmd);
+  deviceReplay(savedWithoutReceipt.result, replay.result);
+  check(isDeepStrictEqual(savedWithoutReceipt, replay), 'device replay changed receipt envelope');
+  await reconcile(base, replayCmd, replay);
+  coreReplay(replay.result, privateResponse(await retry(), 200, 'rename replay'), gpt.id, rename.title);
+  const renamed = summaryFields(await get(owner, base), 'gpt', 3, rename.title, gpt.id);
+  check(isDeepStrictEqual(renamed.messages, history.messages), 'rename replay changed stored messages');
   console.log('PASS synthetic four-assistant isolation, version race, same-ID replay and lost receipt recovery');
 
   await available(owner, base);
