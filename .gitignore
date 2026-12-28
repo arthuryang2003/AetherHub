@@ -18,6 +18,7 @@ __pycache__/
 *.py[cod]
 
 # Local credentials, databases, release evidence and backups
+/本地资料/
 *.age
 *.key
 *.pem
