@@ -146,7 +146,7 @@ function SiteHeader({returnHere = false}: {returnHere?: boolean}) {
         <Link className="av-site-points" href="/dashboard/wallet" aria-label="查看积分余额"><Wallet size={15} aria-hidden="true"/> {displayPoints(session.available_points, session.precision?.available_minor)}</Link>
         <Link className="av-button av-primary-subtle" href="/dashboard">控制台</Link>
       </> : phase === 'restoring' ? <span className="av-muted av-restoring" role="status">恢复会话…</span> :
-        <button className="av-button" onClick={() => signIn(returnHere ? () => {} : undefined)}>登录</button>}
+        <button className="av-button" onClick={() => signIn(returnHere ? () => {} : undefined)}>登录 / 注册</button>}
     </div>
   </div></header>;
 }
@@ -223,7 +223,7 @@ function Landing() {
             </ul>
             <div className="av-actions">
               {session ? <Link className="av-button av-primary" href="/dashboard">打开工作台</Link> :
-                <button className="av-button av-primary" onClick={() => signIn()}>邮箱登录体验</button>}
+                <button className="av-button av-primary" onClick={() => signIn()}>邮箱登录 / 注册</button>}
             </div>
           </article>
           <article className="av-card av-compare-card av-compare-highlight">

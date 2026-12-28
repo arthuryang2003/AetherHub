@@ -1,0 +1,14 @@
+{
+    admin off
+    auto_https off
+    persist_config off
+    servers {
+        trusted_proxies static {$IP_FRONT_NETWORK}
+        trusted_proxies_strict
+        client_ip_headers X-Forwarded-For
+    }
+}
+import Caddyfile.v2-routes
+http://43.142.18.248:8081 {
+    import aetherhub_v2_routes core:8080 web:3000
+}

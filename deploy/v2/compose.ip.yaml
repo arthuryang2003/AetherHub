@@ -1,0 +1,38 @@
+# Separate project behind the existing IP-SAN gateway. Do not bind a second host port.
+name: aetherhub-ip-test
+services:
+  assist:
+    build: !reset null
+    image: ${IP_ASSIST_IMAGE:?}
+    entrypoint: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
+    volumes: ["./assist:/app:ro"]
+  core:
+    environment:
+      PLATFORM_ORIGIN: https://43.142.18.248
+      CORE_EMAIL_DELIVERY: tencent-ses-ip-invite
+  web:
+    build: !reset null
+    image: ${IP_WEB_IMAGE:?}
+    entrypoint: ["node", "/app/node_modules/next/dist/bin/next", "start", "-H", "0.0.0.0", "-p", "3000"]
+    volumes:
+      - ./web/.next-deepaichain-release:/app/.next-deepaichain-release:ro
+      - ./web/public:/app/public:ro
+      - ./web/next.config.mjs:/app/next.config.mjs:ro
+      - ./web/package.json:/app/package.json:ro
+  edge:
+    profiles: !override [ip-test]
+    ports: !reset []
+    cap_add: !reset []
+    environment:
+      IP_FRONT_NETWORK: ${IP_FRONT_CIDR:?}
+    networks: !override
+      private: {}
+      frontend:
+        aliases: [aetherhub-ip-entry]
+    volumes: !override
+      - ./Caddyfile.ip:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile.v2-routes:/etc/caddy/Caddyfile.v2-routes:ro
+networks:
+  frontend:
+    external: true
+    name: ${IP_FRONT_NAME:?}

@@ -441,7 +441,7 @@ html:has(.av-site), body:has(.av-site) { background: var(--ah-site); overflow-x:
 .av-dialog-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-top: 8px; }
 .av-dialog-links button { min-height: 40px; padding-inline: 4px; }
 .av-dialog-links button:hover:not(:disabled) { color: var(--ah-accent); }
-.av-invite-toggle { min-height: 40px; color: var(--ah-accent); text-align: start; }
+#av-invite-panel label span { margin-inline-start: 6px; font-size: 12px; font-weight: 400; }
 .av-dialog [aria-invalid=true] { border-color: var(--ah-danger); }
 .av-hero > h1 { text-shadow: 0 2px 24px #0b0b0a, 0 0 10px #0b0b0a; }
 

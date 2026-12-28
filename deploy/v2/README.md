@@ -35,6 +35,18 @@ curl --noproxy '*' --cacert ses.crt --connect-to 127.0.0.2:56443:127.0.0.2:57443
 5. 验证名单外邮箱发码返回 400。管理员用真实收件验证码登录，签发一个一次性邀请码并退出。把 `SES_RECIPIENT` 换成已授权的新用户邮箱，删除两个 `SES_OPERATOR_*` 配置项。用 `dc up -d --no-deps --force-recreate --pull never core` 切换阶段，保留数据库。再次核对收件限制。用新用户真实验证码和邀请码注册，核对会话、余额、节点配对和任务回执，撤销测试设备并退出。不要保存明文邀请码、验证码或会话。
 6. 停用时用 `dc down` 保留数据卷。按保留策略回收权限与测试数据。联调环境不得接入公网。
 
+## 公网 IP 内测
+
+独立项目 `aetherhub-ip-test` 使用 `tencent-ses-ip-invite`。临时地址为 `https://43.142.18.248`，默认端口 443，需校验可信 IP SAN 证书。已有 TLS 网关负责证书续期。保留原有应用的 WebSocket、健康和存档路径。不要将内测卷、邮箱或密钥接入正式站点。
+
+管理员收码登录后在「设置与账户 → 积分与账单 → 管理员操作 → 签发邀请码」获取一次性邀请，有效期 24 小时。新用户在首页「登录 / 注册」第一步输入邮箱和邀请码。已有账号只填邮箱。未填写邀请时只对已绑定邮箱发信，外部响应不区分邮箱是否注册。不要用旧邀请在新地址上重试。
+
+1. 按上文构建 Web、Linux Core 和 aetherhash。将本次 Core 可执行文件命名为 `.aether/server-bin/api-ip`。使用 `python3 deploy/v2/package-stage.py --ip-test`，校验 `.aether/v2-ip-test.tar.gz` 和解包内容。该模式不携带 Mailpit 或域名站点的 TLS 配置。
+2. 在新目录按下方的独立初始化方式准备 `.env` 和密钥，再在受保护的 `.env` 中追加 `IP_WEB_IMAGE`、`IP_ASSIST_IMAGE`、`IP_FRONT_NAME` 和 `IP_FRONT_CIDR`。分别指定匹配依赖的本地镜像、现有前置代理所在的可信 Docker 网络名及其网段。只允许已受信任的服务加入该网络。无须将域名或测试数据库指向该项目。
+3. 定义 `dc() { sudo docker compose -p aetherhub-ip-test -f compose.domain.yaml -f compose.ip.yaml --profile ip-test "$@"; }`。用 `dc config --quiet` 及 `dc up -d --pull never --no-build` 启动。仅内部入口加入前置网络，项目自身不得暴露主机端口。
+4. 备份、校验前置网关配置并确认无活动连接。在 IP 站点将普通 GET、HEAD 首页和应用专属路径代理至 `aetherhub-ip-entry:8081`，保留原始 Host，丢弃外部伪造的转发头。仅在保留旧路径并有可用回退时启用。检查首页、工作台、能力、匿名会话拒绝、无效邀请拒绝和原站功能。更新 Core 和 Web 时备份二进制、Compose 配置和前端目录，故障时一并恢复并仅重建这两个服务。下线整个项目时先核对配置没有后续变更，恢复原路由，再用 `dc down` 停服并保留卷。
+5. 在 `apps/node` 用 `go build -trimpath -buildvcs=false -tags aetherhub_node_ip_test -o AetherHub-IP-CLI.exe .` 构建 Windows CLI。图形客户端使用 `-tags aetherhub_node_gui,aetherhub_node_ip_test -ldflags "-H windowsgui -s -w"`。两个客户端均为未签名的私有测试构建。用户在本机发起配对，在同一 IP 的网页核对设备后授权，再手动开始运行。该入口不提供公开安装包、模型扣费或 GPU 服务。
+
 ## 生产发布
 
 域名包面向一台新的 Linux amd64 主机，入口固定为 `https://deepaichain.net`，使用 `tencent-ses`。主机需具备 Docker Compose v2 和 Python 3.10+。使用前核实域名接入资格、服务器和出站网络、DNS 回退值、独立凭据备份和数据库恢复路径。已有网关的主机须另行评审 [域名路由](../Caddyfile.v2) 和 [公共规则](../Caddyfile.v2-routes)，避免抢占监听端口。

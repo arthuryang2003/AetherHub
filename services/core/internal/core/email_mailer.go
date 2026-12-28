@@ -87,7 +87,7 @@ const sesEndpoint = "https://ses.tencentcloudapi.com/"
 
 type sesEmailMailer struct {
 	endpoint, secretID, secretKey, region string
-	onlyRecipient                         string
+	acceptRecipient                       func(string) bool
 	templateID                            uint64
 	client                                *http.Client
 	now                                   func() time.Time
@@ -115,7 +115,7 @@ func newSESMailer(secretID, secretKey, region string, templateID uint64) *sesEma
 }
 
 func (m *sesEmailMailer) send(ctx context.Context, to, code string) string {
-	if m.onlyRecipient != "" && to != m.onlyRecipient {
+	if m.acceptRecipient != nil && !m.acceptRecipient(to) {
 		return "failed"
 	}
 	template, err := json.Marshal(map[string]string{"code": code})

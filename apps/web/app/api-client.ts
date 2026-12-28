@@ -181,8 +181,8 @@ export const sessionActor=emailCookieMode?{
 }:{take:()=>bearerSession.take(),watch:bearerSession.watch,confirm:async()=>{}};
 
 export const emailAuth={
-  async start(email:string,signal?:AbortSignal){
-    const challenge=readChallenge(await api<unknown>('/auth/email/start',{...body({email}),signal}),email);
+  async start(email:string,signal?:AbortSignal,invite_code?:string){
+    const challenge=readChallenge(await api<unknown>('/auth/email/start',{...body({email,...(invite_code?{invite_code}:{})}),signal}),email);
     if(!challenge)throw new ApiError('平台返回了无效的验证码回执。',200);
     return challenge;
   },

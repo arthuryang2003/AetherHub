@@ -212,7 +212,11 @@ func (a *API) registrationNameAvailable(s *State, user string) bool {
 }
 func (a *API) validSignupInvite(s *State, codeKey string, at time.Time) bool {
 	invite, ok := s.WalletCodes[codeKey]
-	return ok && a.Wallet != nil && invite.Kind == walletCodeInvite && invite.IssuedBy == a.Wallet.owner && invite.UsedAt.IsZero() && at.Before(invite.ExpiresAt)
+	return ok && a.availableInvite(invite, at)
+}
+
+func (a *API) availableInvite(invite walletCode, at time.Time) bool {
+	return a.Wallet != nil && invite.Kind == walletCodeInvite && invite.IssuedBy == a.Wallet.owner && invite.UsedAt.IsZero() && at.Before(invite.ExpiresAt)
 }
 
 func consumeSignupInvite(s *State, codeKey, username, tenant string, at time.Time) {

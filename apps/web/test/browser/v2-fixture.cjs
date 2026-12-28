@@ -74,7 +74,7 @@ function fixture() {
       for await (const chunk of req) input += chunk;
       const data = input ? JSON.parse(input) : undefined;
       calls.push({method, path, query: url.search, key, actor: account?.tenant, authorized: !!req.headers.authorization,
-        ...(path === '/api/auth/email/verify' ? {includesInvite: !!data?.invite_code} : {})});
+        ...(path === '/api/auth/email/verify' || path === '/api/auth/email/start' ? {includesInvite: !!data?.invite_code} : {})});
       function answer(status, value, headers = {}) {
         res.writeHead(status, {'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers});
         res.end(value === undefined ? undefined : JSON.stringify(value));
@@ -97,7 +97,8 @@ function fixture() {
       if (path === '/api/auth/email/start') {
         assert.equal(method, 'POST');
         assert.ok([accountA, accountB, accountC, ownerEmail].includes(data.email));
-        assert.deepEqual(Object.keys(data), ['email']);
+        assert.deepEqual(Object.keys(data), data.invite_code ? ['email', 'invite_code'] : ['email']);
+        if (data.invite_code && !(invites.get(data.invite_code) > Date.now())) return deny(400, 'invalid_invite');
         if (flags.startStatus === 429) return deny(429, 'email_rate_limited', {'Retry-After': '1'});
         if (flags.startStatus === 503) return deny(503, 'email_unavailable');
         const challenge = id('ech');
@@ -193,7 +194,12 @@ function fixture() {
       if (path === '/api/recent' && method === 'GET') {
         const items = [...account.runs.values()].reverse().map(({id, app_id, status, created_at, updated_at}) =>
           ({kind: 'run', id, app_id, title: catalog.find(app => app.id === app_id).name, status, created_at, updated_at}));
-        return answer(200, {items: items.slice(0, Number(url.searchParams.get('limit') || 20))});
+        if (items.length && url.searchParams.get('cursor') === 'fixture-next.page') {
+          return answer(200, {items: [{...items[0], id: 'run_fixture_paginated', updated_at: '2020-01-01T00:00:00Z'}],
+            next_cursor: flags.terminalCursor});
+        }
+        return answer(200, {items: items.slice(0, Number(url.searchParams.get('limit') || 20)),
+          ...(items.length ? {next_cursor: 'fixture-next.page'} : {})});
       }
       if (path === '/api/runs' && method === 'GET') {
         assert.equal(url.searchParams.get('limit'), '20');

@@ -43,7 +43,6 @@ const enterCode = async (page, email) => {
   await page.until('document.querySelector("#av-code")?.value === "012345"', 'full OTP pasted');
 };
 const enterInvite = async (page, code) => {
-  if (!await page.evaluate('!document.querySelector("#av-invite-panel").hidden')) await page.click('首次注册？填写邀请码');
   await fill(page, '#av-invite', code);
 };
 const signIn = async (page, email, invite) => {
@@ -104,7 +103,7 @@ async function visual(browser, mock) {
     assert.ok(await page.evaluate('document.querySelector("dialog[open]").contains(document.activeElement)'), 'Modal retains keyboard focus');
   }
   await page.key('Escape');
-  await page.until('!document.querySelector("dialog[open]") && document.activeElement?.innerText === "登录"', 'Esc restored opener focus');
+  await page.until('!document.querySelector("dialog[open]") && document.activeElement?.innerText === "登录 / 注册"', 'Esc restored opener focus');
   mock.flags.registration = true;
   await page.size(390, 410);
   await page.click('登录');
@@ -338,6 +337,7 @@ async function workflows(browser, mock) {
   await page.text('生成失败。可编辑输入后重新确认');
   await freeReceipt(page, wallet, 'copywriter', {status: 'FAILED'});
   await page.text('30.00 积分');
+  await page.click('设置与账户');
   await page.click('积分与账单');
   await urlIs(page, '/dashboard/wallet');
   await page.until('document.querySelector(".points-wallet-table tbody td")?.textContent === "发放 / 兑换"', 'initial grant in wallet');
@@ -360,7 +360,7 @@ async function workflows(browser, mock) {
   await second.key('Escape');
   await second.until('!document.querySelector("dialog.av-mobile-nav[open]")', 'mobile nav Escape');
   await second.goto(origin + '/dashboard');
-  await second.text('今天想完成什么？交给');
+  await second.until('document.querySelector(".av-new h1")?.textContent.includes("今天想完成什么？交给")', 'mobile task heading across lines');
   await noOverflow(second);
   await second.shot(join(evidence, 'new-task-390x844.png'));
   await second.close();
@@ -381,6 +381,7 @@ async function workflows(browser, mock) {
   await otherTab.goto(origin + historyPath);
   await otherTab.text('账号 A 的私有水杯');
   await page.bringToFront();
+  await page.click('设置与账户');
   await page.click('账户设置');
   await page.click('切换账号');
   await signIn(page, accountB, inviteB);
@@ -398,8 +399,9 @@ async function workflows(browser, mock) {
   await page.until('!!document.querySelector("#livestage-script")', 'digital human available');
   assert.equal(await page.evaluate('document.querySelector("#livestage-script").value'), '');
   await page.goto(origin + '/dashboard/chat/gpt');
-  await page.text('主电脑聊天功能尚未开放');
-  assert.ok(!mock.calls.some(call => call.path.startsWith('/api/chat/')));
+  await page.text('开启临时聊天');
+  assert.ok(mock.calls.some(call => call.path === '/api/chat/primary-device' && call.method === 'GET'));
+  assert.ok(!mock.calls.some(call => call.path.startsWith('/api/chat/') && call.path !== '/api/chat/primary-device'));
   assert.ok(!mock.calls.some(call => call.authorized));
   assert.ok(mock.calls.some(call => call.method === 'POST' && call.path === '/api/session/refresh'));
   await page.close();
@@ -535,10 +537,10 @@ async function downloads(browser, mock) {
   await member.text('节点未报告 LiveTalking 所需的 CUDA');
   assert.equal(await member.evaluate('document.querySelector(".node-manage").firstElementChild.getAttribute("aria-labelledby")'), 'node-managed-title');
   assert.ok(await member.evaluate('document.querySelector(".node-manage").getBoundingClientRect().top < document.querySelector(".av-download-center").getBoundingClientRect().top'));
-  assert.ok(!mock.calls.some(call => call.path === '/api/nodes/node_fixture/tasks'), 'closed diagnostics do not poll');
-  await member.click('高级设置 · 本地诊断');
+  await member.text('本地 CPU 任务 · 文本摘要');
   await member.text('还没有本地任务');
-  await member.click('高级设置 · 本地诊断');
+  const taskRequests = mock.calls.filter(call => call.path === '/api/nodes/node_fixture/tasks');
+  assert.ok(taskRequests.length > 0 && taskRequests.every(call => call.method === 'GET'), 'visible task panel reads status without assigning work');
   for (const [width, height] of dimensions) {
     await member.size(width, height);
     await member.evaluate('window.scrollTo({top: 0, behavior: "instant"})');
@@ -598,7 +600,30 @@ async function main() {
       await sleep(150);
     }
     browser = await launch(evidence, ['--proxy-server=http://127.0.0.1:1', '--disable-quic']);
-    if (process.argv.includes('--free-cpu')) {
+    if (process.argv.includes('--invite-entry')) {
+      const page = await (await browser.context()).page();
+      await page.size(390, 844);
+      await page.goto(origin);
+      await page.click('登录 / 注册');
+      await page.until('document.activeElement?.id === "av-email" && document.querySelector("#av-invite")?.getBoundingClientRect().width > 0', 'invitation visible before requesting OTP');
+      await noOverflow(page);
+      await page.shot(join(evidence, 'invite-entry.png'));
+      await fill(page, '#av-email', accountA);
+      await enterInvite(page, invitationExpired);
+      await page.click('获取验证码');
+      await page.text('邀请码无效、已过期或已使用');
+      await page.until('document.activeElement?.id === "av-invite" && !document.querySelector("#av-code")', 'invalid invitation stays on first step');
+      await enterInvite(page, inviteA);
+      await page.click('获取验证码');
+      await page.until('document.activeElement?.id === "av-code"', 'code focused');
+      assert.equal(mock.calls.filter(c => c.path === '/api/auth/email/start' && c.includesInvite).length, 2);
+      assert.equal(await page.evaluate('document.querySelector("#av-invite").value'), inviteA);
+      await pasteCode(page, '012345');
+      await page.click('登录');
+      await urlIs(page, '/dashboard');
+      assert.ok(mock.calls.some(c => c.path === '/api/auth/email/verify' && c.includesInvite));
+      console.log('PASS invitation on first step, invalid invite retry and registration');
+    } else if (process.argv.includes('--free-cpu')) {
       const page = await (await browser.context()).page();
       await page.size(1440, 900);
       await page.goto(origin + '/download');

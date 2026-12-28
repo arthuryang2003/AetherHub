@@ -34,6 +34,8 @@ Core 管理应用及内置版本、租户实例、任务、账本和内部运行
 | 离线 `CORE_EMAIL_DELIVERY=local-smtp` | 回环 HTTPS 入口与字面回环 SMTP 地址。Core 只接受 `@example.test`，包括测试管理员。Mailpit 同时限制收件域及绑定回环，关闭转发与版本联网检查。此模式仅读网关和验码配置，SES 凭据不参与。 |
 | 隔离真实联调 `CORE_EMAIL_DELIVERY=tencent-ses-integration` | 字面回环 HTTPS 入口、独立数据库和网关、显式配置唯一 `CORE_EMAIL_SES_INTEGRATION_RECIPIENT`。Core 在验证码入口及 SES 请求前核对收件人，邮箱不在名单时返回 400 `invalid_email`。配置管理员地址时须等于该地址。使用独立受限的 SES 凭据与获准测试模板，只允许 SES 固定 HTTPS 出站。首次注册联调依赖隔离环境中的一次性邀请码和开放邀请注册。 |
 | 正式 `CORE_EMAIL_DELIVERY=tencent-ses` | 精确 `https://deepaichain.net`，使用已验证的 `notify.deepaichain.net` 和发件地址 `login@notify.deepaichain.net`。 |
+| IP 邀请内测 `CORE_EMAIL_DELIVERY=tencent-ses-ip-invite` | 仅限固定 HTTPS IP 入口及已配置的管理员。受邀邮箱须在发码时提供有效邀请，核销与首次注册在同一事务中完成。未提供邀请时只向已绑定邮箱发送。详情见 [IP 内测部署](../../deploy/v2/README.md#公网-ip-内测)。 |
+| 双邮箱验收 `CORE_EMAIL_DELIVERY=tencent-ses-ip-test` | 固定 HTTPS IP 入口。只允许管理员和一个不同的 `CORE_EMAIL_IP_TEST_MEMBER` 收码，注册仍需邀请。 |
 
 SES 模式均要求设置 `CORE_EMAIL_SES_REGION`、`CORE_EMAIL_SES_TEMPLATE_ID` 和两个独立的 `CORE_EMAIL_SES_SECRET_ID_FILE`、`CORE_EMAIL_SES_SECRET_KEY_FILE` 绝对路径。模板变量名为 `code`。Core 调用固定 `SendEmail` 触发邮件接口，不跟随重定向。响应获接受只说明 SES 接收发送请求，邮箱收码是独立的联调验收项。[腾讯云 SendEmail 接口](https://cloud.tencent.com/document/api/1288/51034)
 

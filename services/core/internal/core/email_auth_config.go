@@ -13,6 +13,9 @@ import (
 	"strings"
 )
 
+// Both IP delivery modes are restricted to the existing IP-SAN gateway.
+const ipTestOrigin = "https://43.142.18.248"
+
 var sesRegion = regexp.MustCompile(`^[a-z]{2}-[a-z0-9-]{1,30}$`)
 var sesCredential = regexp.MustCompile(`^[A-Za-z0-9]{16,128}$`)
 
@@ -58,13 +61,24 @@ func loadEmailAuthConfig(origin *url.URL, accounts *accountSet) (*emailAuthConfi
 		}
 		cfg.mailer = smtpEmailMailer{address}
 		cfg.acceptMailbox = localSMTPRecipient
-	case "tencent-ses", "tencent-ses-integration":
-		var recipient string
-		if delivery == "tencent-ses-integration" {
+	case "tencent-ses", "tencent-ses-integration", "tencent-ses-ip-test", "tencent-ses-ip-invite":
+		if delivery == "tencent-ses-ip-invite" {
+			if origin.String() != ipTestOrigin || cfg.operatorEmail == "" {
+				return nil, errors.New("IP invitations require the fixed HTTPS origin and a configured operator")
+			}
+			cfg.inviteBeforeSend = true
+		} else if delivery == "tencent-ses-ip-test" {
+			member := normalizeMailbox(os.Getenv("CORE_EMAIL_IP_TEST_MEMBER"))
+			operator := cfg.operatorEmail
+			if origin.String() != ipTestOrigin || operator == "" || member == "" || member == operator {
+				return nil, errors.New("IP test requires the fixed HTTPS origin and two distinct approved recipients")
+			}
+			cfg.acceptMailbox = func(email string) bool { return email == operator || email == member }
+		} else if delivery == "tencent-ses-integration" {
 			if origin.Scheme != "https" || !net.ParseIP(origin.Hostname()).IsLoopback() {
 				return nil, errors.New("Tencent SES integration requires a literal loopback HTTPS origin")
 			}
-			recipient = normalizeMailbox(os.Getenv("CORE_EMAIL_SES_INTEGRATION_RECIPIENT"))
+			recipient := normalizeMailbox(os.Getenv("CORE_EMAIL_SES_INTEGRATION_RECIPIENT"))
 			if recipient == "" || (cfg.operatorEmail != "" && cfg.operatorEmail != recipient) {
 				return nil, errors.New("Tencent SES integration requires one explicit test recipient matching any configured operator address")
 			}
@@ -81,10 +95,10 @@ func loadEmailAuthConfig(origin *url.URL, accounts *accountSet) (*emailAuthConfi
 			return nil, errors.New("Tencent SES requires separate credential files, region and an approved template ID")
 		}
 		mailer := newSESMailer(id, key, region, template)
-		mailer.onlyRecipient = recipient
+		mailer.acceptRecipient = cfg.acceptMailbox
 		cfg.mailer = mailer
 	default:
-		return nil, errors.New("CORE_EMAIL_DELIVERY must be local-smtp, tencent-ses or tencent-ses-integration")
+		return nil, errors.New("unsupported CORE_EMAIL_DELIVERY")
 	}
 	return cfg, nil
 }

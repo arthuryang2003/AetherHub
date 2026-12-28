@@ -93,7 +93,7 @@
 			max_size 8192
 		}
 		reverse_proxy @auth_mail {args[0]} {
-			header_up X-Aether-Client-IP {http.request.remote.host}
+			header_up X-Aether-Client-IP {client_ip}
 			header_up X-Aether-Registration-Auth {$AETHER_V2_GATEWAY_TRUST}
 			header_down -X-Aether-*
 		}

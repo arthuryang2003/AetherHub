@@ -1,4 +1,4 @@
-//go:build !aetherhub_node_local_endpoint
+//go:build !aetherhub_node_local_endpoint && !aetherhub_node_ip_test
 
 package nodeendpoint
 

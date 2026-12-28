@@ -21,7 +21,6 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [invite, setInvite] = useState('');
-  const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteError, setInviteError] = useState(false);
   const [emailError, setEmailError] = useState(false);
   const [challenge, setChallenge] = useState<EmailChallenge | null>(null);
@@ -65,7 +64,7 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
     else if (challenge && (startedAt.current !== challenge.id || !dialog.current?.contains(document.activeElement))) {
       startedAt.current = challenge.id;
       codeField.current?.focus();
-    } else if (!challenge) emailField.current?.focus();
+    } else if (!challenge && document.activeElement !== inviteField.current) emailField.current?.focus();
   }, [ready, challenge, busy, inviteError, emailError]);
 
   useEffect(() => {
@@ -92,7 +91,7 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
     setEmailError(false);
     setInviteError(false);
     try {
-      const result = await emailAuth.start(address, AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]));
+      const result = await emailAuth.start(address, AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]), invite.trim());
       if (controller.signal.aborted) return;
       setNow(Date.now());
       setChallenge(result);
@@ -101,6 +100,7 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
     } catch (cause) {
       if (controller.signal.aborted) return;
       const problem = authProblem(cause, 'start');
+      setInviteError(problem.next === 'invite');
       setError(problem.text);
       setNow(Date.now());
       if (problem.waitUntil) setDeadline(problem.waitUntil);
@@ -121,7 +121,7 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
     setError('');
     setInviteError(false);
     try {
-      const value = await emailAuth.verify({challenge_id: challenge.id, email: challenge.email, code, invite_code: inviteOpen ? invite.trim() : undefined},
+      const value = await emailAuth.verify({challenge_id: challenge.id, email: challenge.email, code, invite_code: invite.trim() || undefined},
         AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]));
       if (!controller.signal.aborted) {
         cookieSession.accept(value);
@@ -140,7 +140,6 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
       }
       setError(problem.text);
       if (problem.next === 'invite') {
-        setInviteOpen(true);
         setInviteError(true);
       }
       if (problem.waitUntil) setDeadline(problem.waitUntil);
@@ -152,6 +151,15 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
       }
     }
   }
+
+  const registration = capabilities?.public_registration_available !== false;
+  const inviteInput = (registration || inviteError) && <div id="av-invite-panel">
+    <label htmlFor="av-invite">邀请码 <span className="av-muted">新用户必填，已有账号留空</span></label>
+    <input ref={inviteField} id="av-invite" value={invite} maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false}
+      placeholder="粘贴管理员发放的一次性邀请码" aria-invalid={inviteError || undefined}
+      aria-describedby={inviteError ? 'av-auth-error' : undefined} disabled={busy !== null}
+      onChange={event => {setInvite(event.target.value); if (inviteError) {setInviteError(false); setError('');}}}/>
+  </div>;
 
   return <dialog ref={dialog} className="av-dialog" aria-labelledby="email-title"
     onKeyDown={event => {
@@ -173,11 +181,12 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
       <li aria-current={!challenge ? 'step' : undefined}><span>1</span> 邮箱发码</li>
       <li aria-current={challenge ? 'step' : undefined}><span>2</span> 验证进入</li>
     </ol>
-    <h2 id="email-title">{challenge ? '输入验证码' : '邮箱登录'}</h2>
+    <h2 id="email-title">{challenge ? '输入验证码' : registration ? '邮箱登录 / 邀请注册' : '邮箱登录'}</h2>
     {!ready ? <div>
       {capabilityError || capabilities ? <><p role="alert">暂时无法确认邮箱登录服务。</p><button type="button" className="av-button" onClick={retryCapabilities}>重试</button></> : <p role="status">正在检查登录服务…</p>}
     </div> : challenge ? <form onSubmit={verify}>
-      <p>{challenge.delivery === 'unknown' ? '发信状态待确认，请检查收件箱和垃圾邮件。' : <>请查看 <strong>{challenge.email}</strong> 的邮件。已有账号请留空邀请码直接登录；首次注册请展开填写邀请码。</>}</p>
+      <p>{challenge.delivery === 'unknown' ? '发信状态待确认，请检查收件箱和垃圾邮件。' : <>请查看 <strong>{challenge.email}</strong> 的邮件。</>}</p>
+      {registration && !invite.trim() && <p>已有账号请留空邀请码直接登录。新用户请先填写邀请码，再获取验证码。</p>}
       <label htmlFor="av-code">六位验证码</label>
       <input ref={codeField} id="av-code" value={code} onChange={event => {setCode(codeInput(event.target.value)); if (!inviteError && !expired && !verifyWait) setError('');}}
         onPaste={event => {
@@ -188,33 +197,25 @@ export function EmailDialog({capabilities, capabilityError, retryCapabilities, c
         inputMode="numeric" autoComplete="one-time-code" aria-invalid={error && !inviteError && !verifyWait ? true : undefined}
         aria-describedby="av-code-time av-auth-error" disabled={busy !== null}/>
       <p id="av-code-time" className="av-muted">{expired || !validity ? '验证码不可用，请重新获取。' : `有效期剩余 ${clock(validity)}`}</p>
-      <button className="av-invite-toggle" type="button" aria-expanded={inviteOpen} aria-controls="av-invite-panel"
-        disabled={busy !== null} onClick={() => {setInviteOpen(!inviteOpen); if (inviteError) {setInviteError(false); setError('');}}}>
-        首次注册？填写邀请码
-      </button>
-      <div id="av-invite-panel" hidden={!inviteOpen}>
-        <label htmlFor="av-invite">邀请码</label>
-        <input ref={inviteField} id="av-invite" value={invite} maxLength={128} autoComplete="off" autoCapitalize="none" spellCheck={false}
-          aria-invalid={inviteError || undefined} aria-describedby={inviteError ? 'av-auth-error' : undefined} disabled={busy !== null}
-          onChange={event => {setInvite(event.target.value); if (inviteError) {setInviteError(false); setError('');}}}/>
-      </div>
+      {inviteInput}
       <div id="av-auth-error" className="av-auth-error" aria-live="polite">{error}</div>
       <button className="av-button av-primary" disabled={busy !== null || code.length !== 6 || expired || !validity || deadline > now}>
         {busy === 'verify' ? '正在验证…' : verifyWait ? `稍后重试（${verifyWait} 秒）` : '登录'} <ArrowRight size={17}/>
       </button>
       <div className="av-dialog-links">
-        <button type="button" disabled={busy !== null} onClick={() => {setChallenge(null); setCode(''); setError(''); setInvite(''); setInviteOpen(false); setInviteError(false);}}>修改邮箱</button>
+        <button type="button" disabled={busy !== null} onClick={() => {setChallenge(null); setCode(''); setError(''); setInvite(''); setInviteError(false);}}>修改邮箱</button>
         <button type="button" disabled={busy !== null || !!remaining} onClick={() => void send()}>{busy === 'start' ? '正在发送…' : remaining ? `重新发送（${remaining} 秒）` : '重新发送'}</button>
       </div>
     </form> : <form onSubmit={send}>
       {capabilities.public_registration_available === false
         ? <p>注册暂未开放，已有账号可直接收码登录。</p>
-        : <p>内测期间，新用户注册需要邀请码。已有账号直接登录，无需邀请码。</p>}
+        : <p>内测期间，新用户注册需要邀请码。已有账号直接登录。</p>}
       <label htmlFor="av-email">邮箱地址</label>
       <input ref={emailField} id="av-email" name="email" type="email" autoComplete="email" required maxLength={254}
         value={email} onChange={event => {setEmail(event.target.value); setEmailError(false); if (!remaining) setError('');}}
         aria-invalid={emailError || undefined}
         aria-describedby="av-auth-error" disabled={busy !== null} placeholder="name@example.com"/>
+      {inviteInput}
       <div id="av-auth-error" className="av-auth-error" aria-live="polite">{error}</div>
       <button className="av-button av-primary" disabled={busy !== null || !!remaining}>
         {busy ? '正在发送…' : remaining ? `获取验证码（${remaining} 秒）` : '获取验证码'} <ArrowRight size={17}/>

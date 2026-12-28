@@ -4,6 +4,8 @@
 
 ## 本批接口
 
+上海 IP 邀请内测的 `POST /auth/email/start` 允许在请求体中附带 `invite_code`。新用户在申请验证码前填写，预检成功后将邀请码保留在弹窗内，验码时再次提交。在其他开放注册的环境中仅在验码时检查邀请。IP 邀请模式省略或留空邀请时只向已绑定邮箱投递，所有地址得到相同的受理响应。
+
 路径以 `/api` 为前缀。2.0 浏览器同源携带 `__Host-aetherhub_session` Cookie，写请求使用精确 HTTPS Origin。旧 `public-bearer` 仍按各路由的 Bearer 约定。错误体固定为 `{"error":{"code":"invite_required","message":"An invitation code is required to register"}}`，界面按 `code` 分支。
 
 | 方法与路径 | 请求与响应 |
@@ -22,7 +24,7 @@
 
 | 范围 | 状态与错误码 |
 | --- | --- |
-| 发码 | 400 `invalid_email`、`invalid_json`；403 `origin_forbidden`、`source_forbidden`；429 `email_rate_limited`（读 `Retry-After`）；503 `email_unavailable`。关闭注册时仅为已绑定邮箱异步投递，两种邮箱统一响应。 |
+| 发码 | 400 `invalid_email`、`invalid_json`、`invalid_invite`。403 `origin_forbidden`、`source_forbidden`。429 `email_rate_limited`（读 `Retry-After`）。503 `email_unavailable`。关闭注册时仅为已绑定邮箱异步投递，两种邮箱统一响应。 |
 | 验码 | 400 `invalid_code`、`code_expired`、`invite_required`、`invalid_invite`；403 `account_unavailable`；409 `challenge_used`。正确邮箱验证码遇到邀请问题时，可在期限及限流内使用原挑战补填。 |
 | 会话 | 401 `unauthenticated` 时清理页面会话。跨账号资源为 404 `not_found`。 |
 | 运行 | 400 `invalid_run`、`budget_mismatch`、`mode_mismatch`、`invalid_permissions`、`invalid_workflow_input`、`idempotency_key_required`；409 `idempotency_conflict`、`instance_in_use`、`version_unavailable`；邮箱环境无 CPU 工作流上游时 503 `workflow_unavailable`。 |

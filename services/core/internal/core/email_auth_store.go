@@ -13,6 +13,7 @@ const emailDatabaseName = "aetherhub_v2"
 
 type emailChallenge struct {
 	id, email, source, tag string
+	inviteKey              string
 	created, expires       time.Time
 	deliver                bool
 }
@@ -28,7 +29,7 @@ func emailLock(ctx context.Context, tx pgx.Tx, email string) error {
 	return err
 }
 
-func (p *PGStore) reserveEmailChallenge(ctx context.Context, ch *emailChallenge, signup bool, hourly int) error {
+func (p *PGStore) reserveEmailChallenge(ctx context.Context, ch *emailChallenge, allowNew bool, hourly int, a *API) error {
 	return pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := emailLock(ctx, tx, ch.email); err != nil {
 			return err
@@ -76,8 +77,24 @@ func (p *PGStore) reserveEmailChallenge(ctx context.Context, ch *emailChallenge,
 		}
 
 		delivery := "pending"
-		ch.deliver = signup
-		if !signup {
+		if ch.inviteKey != "" {
+			var invite walletCode
+			err := tx.QueryRow(ctx, `SELECT details FROM core_wallet_codes WHERE namespace=$1 AND code_hash=$2`,
+				p.namespace, ch.inviteKey).Scan(&invite)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !a.availableInvite(invite, ch.created)) {
+				return invalidEmailInvite()
+			}
+			if err != nil {
+				return err
+			}
+			// Limit a live invitation even when the caller changes mailboxes.
+			if !a.emailInviteThrottle.admitWithin(ch.inviteKey, ch.created, 1, 120, 16) {
+				return emailRateError{time.Minute}
+			}
+			defer a.emailInviteThrottle.release()
+		}
+		ch.deliver = allowNew
+		if !allowNew {
 			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM auth_email_identities WHERE email=$1)`, ch.email).Scan(&ch.deliver)
 			if err != nil {
 				return err

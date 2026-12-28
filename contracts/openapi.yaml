@@ -38,7 +38,7 @@ paths:
     post:
       operationId: startEmailAuth
       x-aether-phase: P1
-      description: Email-cookie only. Requires exact Origin and attested ingress. Start accepts an email regardless of invitation status. When signup is closed, return a uniform accepted response and the same cooldown. Only existing identities are sent mail and delivery runs asynchronously.
+      description: Email-cookie only. Requires exact Origin and attested ingress. IP invitation mode checks a supplied invitation before sending when signup is open. Without an invitation in that mode, or when signup is closed in any mode, return a uniform accepted response and the same cooldown. Only existing identities are then sent mail and delivery runs asynchronously. Other open modes defer invitation checks to verification.
       security: []
       requestBody:
         required: true
@@ -50,6 +50,7 @@ paths:
               required: [email]
               properties:
                 email: {type: string, format: email, maxLength: 254}
+                invite_code: {type: string, writeOnly: true, description: In IP invitation mode include an unused invitation to send mail to a new address. Repeat it at verification.}
             example: {email: alex@example.test}
       responses:
         '202':
@@ -65,7 +66,7 @@ paths:
                   resend_after: {const: 60}
                   delivery: {enum: [accepted, unknown]}
               example: {challenge_id: ech_0123456789abcdef0123456789abcdef0123456789abcdef, expires_in: 600, resend_after: 60, delivery: accepted}
-        '400': {description: invalid_email or invalid_json, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        '400': {description: invalid_email or invalid_json or invalid_invite, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
         '403': {$ref: '#/components/responses/EmailForbidden'}
         '429': {$ref: '#/components/responses/EmailRateLimited'}
         '503': {$ref: '#/components/responses/EmailUnavailable'}

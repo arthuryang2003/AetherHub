@@ -93,7 +93,9 @@ func loadCoreConfig(role string) (coreConfig, error) {
 		if publicAccounts && p.Scheme != "https" {
 			return c, errors.New("Public account modes require HTTPS PLATFORM_ORIGIN")
 		}
-		if c.emailCookie && !isLoopback(p.Hostname()) && c.origin != "https://deepaichain.net" {
+		delivery := os.Getenv("CORE_EMAIL_DELIVERY")
+		ipTest := c.origin == ipTestOrigin && (delivery == "tencent-ses-ip-test" || delivery == "tencent-ses-ip-invite")
+		if c.emailCookie && !ipTest && !isLoopback(p.Hostname()) && c.origin != "https://deepaichain.net" {
 			return c, errors.New("email-cookie requires the approved independent origin or HTTPS loopback")
 		}
 		if (c.mode == modeDemo || p.Scheme != "https") && !isLoopback(p.Hostname()) {

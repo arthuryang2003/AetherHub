@@ -53,6 +53,8 @@ type API struct {
 	nodeApproveThrottle loginThrottle
 	privateAuth         loginThrottle
 	emailVerifyThrottle loginThrottle
+	emailInviteThrottle loginThrottle
+	emailStartThrottle  loginThrottle
 	registrationAuth    loginThrottle
 }
 

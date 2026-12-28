@@ -9,10 +9,6 @@ import (
 	"runtime"
 )
 
-const Origin = "https://deepaichain.net"
-
-func DataSuffix() string { return "" }
-
 var errRootOverride = errors.New("the default node endpoint requires system trust without a CA override")
 
 func profileRoots() (*x509.CertPool, error) {

@@ -7,6 +7,57 @@ import (
 	"time"
 )
 
+func TestPostgresEmailInvitationBeforeSend(t *testing.T) {
+	f := setupEmailAuth(t)
+	f.api.EmailAuth.inviteBeforeSend = true
+	const mailbox = "new-recipient@example.test"
+	start := func(email, invite string) *httptest.ResponseRecorder {
+		body := gpuTestJSON(t, map[string]string{"email": email, "invite_code": invite})
+		return req(f.h, "POST", "/api/auth/email/start", nil, body, f.headers)
+	}
+	hidden := f.start(t, mailbox)
+	requireEmailError(t, req(f.h, "POST", "/api/auth/email/verify", nil,
+		emailVerifyBody(t, hidden, mailbox, "123456"), f.headers), 400, "invalid_code")
+	f.advance(time.Minute)
+	expired := f.seedWalletCode(t, walletCodeInvite, f.api.Wallet.owner, f.now.Add(-time.Minute))
+	requireEmailError(t, start(mailbox, expired), 400, "invalid_invite")
+	requireEmailError(t, start(mailbox, "malformed"), 400, "invalid_invite")
+	if len(f.mail.messages) != 0 {
+		t.Fatal("uninvited address received a code")
+	}
+	invite := f.seedWalletCode(t, walletCodeInvite, f.api.Wallet.owner, f.now.Add(walletCodeTTL))
+	w := start(mailbox, invite)
+	expect(t, w, 202)
+	ch := unpack[emailTestChallenge](t, w)
+	requireEmailError(t, start("another@example.test", invite), 429, "email_rate_limited")
+	verify := func(ch emailTestChallenge, optional ...string) *httptest.ResponseRecorder {
+		return req(f.h, "POST", "/api/auth/email/verify", nil,
+			emailVerifyBody(t, ch, mailbox, f.mail.code(t, mailbox), optional...), f.headers)
+	}
+	requireEmailError(t, verify(ch), 400, "invite_required")
+	w = verify(ch, invite)
+	expect(t, w, 200)
+	member := unpack[emailTestSession](t, w)
+	if !member.New || member.Balance != 30 {
+		t.Fatal("invited registration did not create the expected account")
+	}
+	f.advance(11 * time.Minute)
+	requireEmailError(t, start("another@example.test", invite), 400, "invalid_invite")
+	sent := make(chan struct{}, 1)
+	f.mail.call = func() string { sent <- struct{}{}; return "accepted" }
+	login := f.start(t, mailbox)
+	select {
+	case <-sent:
+	case <-time.After(3 * time.Second):
+		t.Fatal("returning member did not receive login code")
+	}
+	w = verify(login)
+	expect(t, w, 200)
+	if session := unpack[emailTestSession](t, w); session.New || session.Tenant != member.Tenant || session.Balance != member.Balance {
+		t.Fatal("returning sign-in changed account or balance")
+	}
+}
+
 func TestPostgresEmailInviteAdmissionAndRollback(t *testing.T) {
 	f := setupEmailAuth(t)
 	ctx := context.Background()

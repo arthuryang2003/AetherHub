@@ -47,6 +47,7 @@ type emailAuthConfig struct {
 	gateway                         publicRegistrationConfig
 	codeKey                         []byte
 	signup                          bool
+	inviteBeforeSend                bool
 	hourly                          int
 	mailer                          emailMailer
 	operatorEmail, operatorUsername string
@@ -124,7 +125,8 @@ func (a *API) emailStart(c *gin.Context) {
 		return
 	}
 	var in struct {
-		Email string `json:"email"`
+		Email      string `json:"email"`
+		InviteCode string `json:"invite_code"`
 	}
 	if !readJSON(c, &in, 4096) {
 		return
@@ -148,12 +150,28 @@ func (a *API) emailStart(c *gin.Context) {
 	at := a.Engine.now()
 	ch := emailChallenge{id: id, email: email, source: source, created: at, expires: at.Add(emailTTL),
 		tag: a.EmailAuth.tag("code", id+"\x00"+email+"\x00"+code)}
-	if err := pg.reserveEmailChallenge(c.Request.Context(), &ch, a.EmailAuth.signup, a.EmailAuth.hourly); err != nil {
+	// Without an invitation, IP login must look the same for every address.
+	// Only a bound identity will receive its code. Explicit invitations are
+	// checked independently of mailbox existence and consumed only at verify.
+	allowNew := a.EmailAuth.signup && (!a.EmailAuth.inviteBeforeSend || in.InviteCode != "")
+	if allowNew && a.EmailAuth.inviteBeforeSend {
+		if !validWalletCode(in.InviteCode, walletCodeInvite) {
+			respondError(c, invalidEmailInvite())
+			return
+		}
+		ch.inviteKey = walletCodeDigest(in.InviteCode)
+		if !a.emailStartThrottle.admitWithin(source, at, 20, 120, 16) {
+			respondEmailError(c, emailRateError{time.Minute})
+			return
+		}
+		defer a.emailStartThrottle.release()
+	}
+	if err := pg.reserveEmailChallenge(c.Request.Context(), &ch, allowNew, a.EmailAuth.hourly, a); err != nil {
 		respondEmailError(c, err)
 		return
 	}
 	delivery := "accepted"
-	if !a.EmailAuth.signup {
+	if !allowNew {
 		// Hide SMTP/SES response timing and status when only known addresses
 		// receive mail. The durable reservation still counts toward every limit.
 		if ch.deliver {
@@ -287,13 +305,17 @@ func (a *API) emailVerify(c *gin.Context) {
 	c.JSON(200, output)
 }
 
+func invalidEmailInvite() error {
+	return problem(400, "invalid_invite", "Invitation code is invalid or no longer available")
+}
+
 func (a *API) createEmailAccount(ctx context.Context, tx pgx.Tx, s *State, email, inviteCode string, at time.Time) (string, string, error) {
 	if inviteCode == "" {
 		return "", "", problem(400, "invite_required", "An invitation code is required to register")
 	}
 	key := walletCodeDigest(inviteCode)
 	if !validWalletCode(inviteCode, walletCodeInvite) || !a.validSignupInvite(s, key, at) {
-		return "", "", problem(400, "invalid_invite", "Invitation code is invalid or no longer available")
+		return "", "", invalidEmailInvite()
 	}
 	lifetime, daily := publicSignupCapacity(s, at)
 	if !lifetime || len(s.Registered) >= registrationStoreLimit {

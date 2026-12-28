@@ -3,6 +3,7 @@
 | 构建 | `Origin` | 节点 TLS 信任 |
 | --- | --- | --- |
 | 默认 Go 构建，当前仅内测 | `https://deepaichain.net` | 系统标准信任和域名校验 |
+| 上海临时 IP 测试构建，`aetherhub_node_ip_test` | `https://43.142.18.248` | 系统标准信任和证书 IP SAN 校验，独立凭据与历史目录 |
 | 独立本地联调构建，`aetherhub_node_local_endpoint` | `https://127.0.0.2:56443` | 仅本次编译带入的一张隔离实例公开根 CA，核对 IP SAN |
 | 独立模型联测，`aetherhub_node_local_endpoint,aetherhub_node_model_fixture` | `https://127.0.0.3:57643` | 仅模型联测实例的单张公开根 CA，核对 IP SAN |
 

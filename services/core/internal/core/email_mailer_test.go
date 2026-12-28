@@ -158,6 +158,10 @@ func TestEmailSESIntegrationFences(t *testing.T) {
 		valid                       bool
 	}{
 		{"tencent-ses", "https://deepaichain.net", "", true},
+		{"tencent-ses", ipTestOrigin, "", false},
+		{"tencent-ses-ip-test", ipTestOrigin, "", false},
+		{"tencent-ses-ip-invite", ipTestOrigin, "", false},
+		{"tencent-ses-integration", ipTestOrigin, "one@example.test", false},
 		{"tencent-ses", emailTestOrigin, "one@example.test", false},
 		{"tencent-ses-integration", "https://deepaichain.net", "one@example.test", false},
 		{"tencent-ses-integration", "https://localhost", "one@example.test", false},
@@ -194,6 +198,48 @@ func TestEmailSESIntegrationFences(t *testing.T) {
 		}
 		if got := mailer.send(ctx, tc.recipient, "012345"); got != "accepted" || calls.Load() != 1 {
 			t.Fatalf("allowlisted SES address yielded %q, mock called %d times", got, calls.Load())
+		}
+	}
+	t.Setenv("CORE_EMAIL_DELIVERY", "tencent-ses-ip-test")
+	t.Setenv("CORE_EMAIL_OPERATOR_USERNAME", "owner")
+	t.Setenv("CORE_EMAIL_OPERATOR_ADDRESS", "owner@example.test")
+	accounts := &accountSet{users: map[string]account{"owner": {}}}
+	for _, tc := range []struct{ origin, member string }{
+		{ipTestOrigin, ""}, {ipTestOrigin, "OWNER@example.test"},
+		{ipTestOrigin, "bad"}, {ipTestOrigin + ":18443", "one@example.test"},
+		{"https://deepaichain.net", "one@example.test"}, {emailTestOrigin, "one@example.test"},
+	} {
+		t.Setenv("CORE_EMAIL_IP_TEST_MEMBER", tc.member)
+		u, _ := url.Parse(tc.origin)
+		if _, err := loadEmailAuthConfig(u, accounts); err == nil {
+			t.Fatal("accepted invalid IP test settings")
+		}
+	}
+	t.Setenv("CORE_EMAIL_IP_TEST_MEMBER", "One@example.test")
+	u, _ := url.Parse(ipTestOrigin)
+	cfg, err := loadEmailAuthConfig(u, accounts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailer := cfg.mailer.(*sesEmailMailer)
+	for _, addr := range []string{"owner@example.test", "one@example.test"} {
+		if !cfg.mailboxAllowed(addr) || !mailer.acceptRecipient(addr) {
+			t.Fatal("approved address rejected")
+		}
+	}
+	mailer.client = nil // the dispatch fence must reject before any HTTP operation
+	if cfg.mailboxAllowed("third@example.test") || mailer.send(context.Background(), "third@example.test", "123456") != "failed" {
+		t.Fatal("IP test accepted a third recipient")
+	}
+	t.Setenv("CORE_EMAIL_DELIVERY", "tencent-ses-ip-invite")
+	cfg, err = loadEmailAuthConfig(u, accounts)
+	if err != nil || !cfg.inviteBeforeSend || !cfg.mailboxAllowed("third@example.test") {
+		t.Fatal("IP invitation mode requires preflight for new recipients")
+	}
+	for _, address := range []string{ipTestOrigin + ":18443", "https://deepaichain.net", emailTestOrigin} {
+		other, _ := url.Parse(address)
+		if _, err := loadEmailAuthConfig(other, accounts); err == nil {
+			t.Fatal("IP invitation mailer accepted an unapproved origin")
 		}
 	}
 }
