@@ -423,6 +423,13 @@ async function downloads(browser, mock) {
   }
   assert.ok(!mock.calls.some(call => call.path.startsWith(windowsPath) || call.path === '/api/node/downloads'));
   await page.size(1280, 720);
+  // Reopen at desktop size after the four responsive previews. Otherwise a
+  // mobile layout shift can move the sign-in button during the pointer click.
+  await page.bringToFront();
+  await page.goto(origin + '/download');
+  await page.text('登录查看内测资格');
+  await page.evaluate('document.fonts.ready.then(() => true)');
+  await page.until('innerWidth === 1280 && !!document.querySelector(".av-site-actions button")', 'desktop login ready');
   await page.click('登录查看内测资格');
   await signIn(page, ownerEmail);
   await urlIs(page, '/download');
@@ -435,11 +442,15 @@ async function downloads(browser, mock) {
   await page.click('取消');
   assert.ok(!mock.calls.some(c => c.path === '/api/owner/email-admins' && c.method === 'POST'));
   await page.click('添加管理员');
+  await page.evaluate('document.querySelector("#email-admin-title").scrollIntoView({block:"center",behavior:"instant"})');
+  await page.shot(join(evidence, 'email-admin-confirm-1280.png'));
   await page.click('确认添加');
   await page.text('已添加管理员');
   await page.until('!!document.querySelector(".email-admin-row")', 'admin list refreshed');
   await page.size(390, 844);
   await noOverflow(page);
+  await page.evaluate('document.querySelector("#email-admin-title").scrollIntoView({block:"start",behavior:"instant"})');
+  await page.shot(join(evidence, 'email-admin-390.png'));
   await page.click('移除权限');
   await page.click('确认移除');
   await page.text('已移除管理权限');
