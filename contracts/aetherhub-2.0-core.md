@@ -4,6 +4,8 @@
 
 ## 本批接口
 
+邮箱会话的 `GET /wallet` 对主管理员额外返回 `can_manage_admins:true`。主管理员和受委派的管理员都有 `can_issue_codes:true`。只有主管理员可调用 `GET /owner/email-admins` 获取 `{"admins":["alex@example.test"]}` 或向同一路径 POST `{"email":"alex@example.test","action":"grant"}`。用 `remove` 仅移除权限。两者成功均返回 200 和 `admin` 布尔值。未登录返回 401，权限不足返回 403，目标未注册、已撤销或为主管理员返回 409。普通账号的撤销接口禁止直接撤销管理员。
+
 上海 IP 邀请内测的 `POST /auth/email/start` 允许在请求体中附带 `invite_code`。新用户在申请验证码前填写，预检成功后将邀请码保留在弹窗内，验码时再次提交。在其他开放注册的环境中仅在验码时检查邀请。IP 邀请模式省略或留空邀请时只向已绑定邮箱投递，所有地址得到相同的受理响应。
 
 路径以 `/api` 为前缀。2.0 浏览器同源携带 `__Host-aetherhub_session` Cookie，写请求使用精确 HTTPS Origin。旧 `public-bearer` 仍按各路由的 Bearer 约定。错误体固定为 `{"error":{"code":"invite_required","message":"An invitation code is required to register"}}`，界面按 `code` 分支。

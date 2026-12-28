@@ -82,6 +82,7 @@ type walletView struct {
 	Unit            string            `json:"unit"`
 	Items           []walletItem      `json:"items"`
 	CanIssueCodes   bool              `json:"can_issue_codes"`
+	CanManageAdmins bool              `json:"can_manage_admins,omitempty"`
 	Precision       walletPrecision   `json:"precision"`
 	ItemsMinor      []walletItemMinor `json:"items_minor"`
 }
@@ -154,15 +155,16 @@ func (a *API) wallet(c *gin.Context) {
 		if err := a.checkStoredActor(c, s); err != nil {
 			return err
 		}
-		out = walletSnapshot(s, tenantOf(c), kind, limit, a.walletOwner(c))
+		out = walletSnapshot(s, tenantOf(c), kind, limit, a.administers(c, s))
+		out.CanManageAdmins = a.emailMode() && a.walletOwner(c)
 		return nil
 	})
 	jsonOutput(c, http.StatusOK, out, err)
 }
 
 func (a *API) requireWalletOwner(c *gin.Context) bool {
-	if !a.walletOwner(c) {
-		respondError(c, problem(403, "wallet_owner_required", "Only the configured owner can issue codes"))
+	if !a.mayAdminister(c) {
+		respondError(c, problem(403, "wallet_owner_required", "Administrator access required"))
 		return false
 	}
 	return true
@@ -220,6 +222,9 @@ func (a *API) issueWalletCode(c *gin.Context, kind string, points int64) {
 	err = a.Engine.Store.Update(c.Request.Context(), func(s *State) error {
 		if err := a.checkStoredActor(c, s); err != nil {
 			return err
+		}
+		if !a.administers(c, s) {
+			return problem(403, "wallet_owner_required", "Administrator access required")
 		}
 		at := a.Engine.now()
 		if s.WalletCodes == nil {
@@ -283,7 +288,8 @@ func (a *API) redeemWalletCode(c *gin.Context) {
 			}
 			// A successful retry deliberately returns the current snapshot. The
 			// original credit is immutable and never applied twice.
-			out = walletSnapshot(s, tenant, "", walletLimit, a.walletOwner(c))
+			out = walletSnapshot(s, tenant, "", walletLimit, a.administers(c, s))
+			out.CanManageAdmins = a.emailMode() && a.walletOwner(c)
 			return nil
 		}
 		code, found := s.WalletCodes[codeKey]
@@ -297,7 +303,8 @@ func (a *API) redeemWalletCode(c *gin.Context) {
 		code.UsedAt, code.UsedBy, code.UsedTenant, code.UsedKey, code.UsedRef = at, actor, tenant, key, ref
 		s.WalletCodes[codeKey] = code
 		s.Ledger = append(s.Ledger, Ledger{Tenant: tenant, RunID: ref, Type: "credit", Amount: code.Points, At: at})
-		out = walletSnapshot(s, tenant, "", walletLimit, a.walletOwner(c))
+		out = walletSnapshot(s, tenant, "", walletLimit, a.administers(c, s))
+		out.CanManageAdmins = a.emailMode() && a.walletOwner(c)
 		return nil
 	})
 	jsonOutput(c, http.StatusOK, out, err)

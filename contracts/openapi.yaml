@@ -1619,10 +1619,51 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Wallet'}
         default: {$ref: '#/components/responses/Error'}
+  /owner/email-admins:
+    get:
+      operationId: listEmailAdministrators
+      description: Email-cookie only. Only the configured wallet owner may read the delegated administrators. Never cache the response.
+      responses:
+        '200':
+          description: Delegated administrator addresses, excluding the configured owner.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [admins]
+                properties:
+                  admins: {type: array, items: {type: string, format: email}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: changeEmailAdministrator
+      description: Email-cookie only. The configured wallet owner can grant or remove access for an active, verified invited member. Repeating the same operation is idempotent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, action]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+                action: {enum: [grant, remove]}
+      responses:
+        '200':
+          description: Current delegated role.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [admin]
+                properties:
+                  admin: {type: boolean}
+        '409': {description: admin_target_unavailable, content: {application/json: {schema: {$ref: '#/components/schemas/APIError'}}}}
+        default: {$ref: '#/components/responses/Error'}
   /owner/invites:
     post:
       operationId: issueRegistrationInvite
-      description: Only the configured wallet owner can issue invitations while signup is enabled. The exact Origin and a valid browser session are required.
+      description: The configured wallet owner and delegated email administrators can issue invitations while signup is enabled. The exact Origin and a valid browser session are required.
       requestBody:
         required: true
         content:
@@ -1648,6 +1689,7 @@ paths:
   /owner/point-codes:
     post:
       operationId: issuePointCode
+      description: Requires the configured wallet owner or a delegated email administrator.
       requestBody:
         required: true
         content:
@@ -1665,6 +1707,7 @@ paths:
       - {name: username, in: path, required: true, schema: {type: string}}
     post:
       operationId: revokeRegisteredAccount
+      description: Owner or delegated email administrator. Protected administrators must be demoted before their accounts can be revoked.
       responses:
         '204': {description: Registered account and its sessions revoked; file owner cannot be revoked here.}
         default: {$ref: '#/components/responses/Error'}
@@ -2069,6 +2112,7 @@ components:
               held_points: {type: integer}
               unit: {const: points}
               can_issue_codes: {type: boolean}
+              can_manage_admins: {type: boolean, description: Present and true only for the configured owner in email-cookie mode.}
               precision: {$ref: '#/components/schemas/WalletPrecision'}
               items:
                 type: array

@@ -10,7 +10,7 @@ type Activity = keyof typeof ACTIVITY;
 type Filter = '' | Activity;
 type MinorEntry = {run_id:string;type:Activity;at:string;amount_minor:number;unit:'point_minor'};
 type WalletView = {
-  balance_points:number;available_points:number;held_points:number;unit:'points';can_issue_codes?:boolean;
+  balance_points:number;available_points:number;held_points:number;unit:'points';can_issue_codes?:boolean;can_manage_admins?:boolean;
   precision?:PointsPrecision;
   items:{run_id:string;type:Activity;at:string;amount_points:number;unit:'points'}[];
   items_minor?:MinorEntry[];
@@ -41,6 +41,87 @@ function failureText(error:unknown) {
     if (error.status===429) return '操作过于频繁，请稍后再试。';
   }
   return '平台未能处理此请求。';
+}
+
+type AdminChange = {email:string;action:'grant'|'remove'};
+
+function EmailAdmins({disabled}:{disabled:boolean}) {
+  const [email,setEmail]=useState('');
+  const [admins,setAdmins]=useState<string[]|null>(null);
+  const [pending,setPending]=useState<AdminChange|null>(null);
+  const [message,setMessage]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [reload,setReload]=useState(0);
+  const [failed,setFailed]=useState(false);
+  const write=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{write.current?.abort();},[]);
+  useEffect(()=>{
+    const request=new AbortController();
+    setFailed(false);
+    void api<{admins:string[]}>('/owner/email-admins',{signal:request.signal}).then(value=>{
+      if (!Array.isArray(value.admins)) throw new Error('Invalid response');
+      if (!request.signal.aborted) setAdmins(value.admins);
+    }).catch(()=>{if (!request.signal.aborted) setFailed(true);});
+    return ()=>request.abort();
+  },[reload]);
+  const blocked=disabled || busy || !admins;
+  async function change() {
+    if (!pending || blocked || write.current) return;
+    const request=new AbortController();
+    write.current=request;
+    setBusy(true);
+    try {
+      const result=await api<{admin:boolean}>('/owner/email-admins',{...body(pending),signal:AbortSignal.any([request.signal,AbortSignal.timeout(15000)])});
+      if (result.admin!==(pending.action==='grant')) throw new Error('Unexpected result');
+      if (request.signal.aborted) return;
+      setEmail('');
+      setMessage(pending.action==='grant'?'已添加管理员。对方刷新积分与账单页面即可查看。':'已移除管理权限，账号仍可登录。');
+    } catch (error) {
+      if (request.signal.aborted) return;
+      setMessage(error instanceof ApiError && error.code==='admin_target_unavailable'
+        ?'请填写已完成注册的普通用户邮箱。主管理员不能在这里变更。'
+        :knownFailure(error)?failureText(error):'未能确认操作结果，请核对下方管理员名单。');
+    } finally {
+      if (!request.signal.aborted) {
+        write.current=null;
+        setBusy(false);
+        setPending(null);
+        setAdmins(null);
+        setReload(n=>n+1);
+      }
+    }
+  }
+  return <section className="points-wallet-owner-card" aria-labelledby="email-admin-title">
+    <h3 id="email-admin-title">管理员管理</h3>
+    <p className="muted">只有主管理员可以调整名单。请先让对方用邮箱完成注册。</p>
+    <form className="points-wallet-form" onSubmit={e=>{
+      e.preventDefault();
+      if (!blocked && !pending) {
+        setMessage('');
+        setPending({email:email.trim().toLowerCase(),action:'grant'});
+      }
+    }}>
+      <label>管理员邮箱<input type="email" autoComplete="off" autoCapitalize="none" spellCheck={false}
+        value={email} onChange={e=>setEmail(e.target.value)} placeholder="name@example.com" required maxLength={254} disabled={blocked || !!pending}/></label>
+      <button className="button outline" disabled={blocked || !!pending || !email.trim()}>添加管理员</button>
+    </form>
+    {pending&&<div className="points-wallet-confirm" role="group" aria-label="确认管理权限">
+      <strong>{pending.email}</strong>
+      <p>{pending.action==='grant'?'此账号将能签发邀请码和点数码，也能撤销普通受邀账号。':'移除后该账号仍可登录，已签发但未使用的邀请码将失效。'}</p>
+      <div className="points-wallet-actions">
+        <button className="button outline" type="button" disabled={blocked} onClick={()=>void change()}>{busy?'正在保存…':pending.action==='grant'?'确认添加':'确认移除'}</button>
+        <button className="button outline" type="button" disabled={busy} onClick={()=>setPending(null)}>取消</button>
+      </div>
+    </div>}
+    {message&&<p role="status">{message}</p>}
+    <strong>其他管理员</strong>
+    {failed?<button type="button" className="button outline" onClick={()=>setReload(n=>n+1)}>名单读取失败，重新加载</button>
+      :admins===null?<p className="muted">正在读取名单…</p>:admins.length===0?<p className="muted">尚未添加其他管理员。</p>
+      :admins.map(address=><div className="points-wallet-actions email-admin-row" key={address}>
+        <span>{address}</span><button className="button outline points-wallet-danger" type="button" disabled={blocked || !!pending}
+          onClick={()=>{setMessage('');setPending({email:address,action:'remove'});}}>移除权限</button>
+      </div>)}
+  </section>;
 }
 
 export function PointsWallet({touch,onUnavailable,registrationAvailable=false}:{touch:()=>void;onUnavailable:()=>void;registrationAvailable?:boolean}) {
@@ -245,6 +326,7 @@ export function PointsWallet({touch,onUnavailable,registrationAvailable=false}:{
     </section>
     {wallet?.can_issue_codes&&<section className="panel points-wallet-panel" aria-labelledby="wallet-owner-heading">
       <h2 id="wallet-owner-heading"><Shield size={18}/> 管理员操作</h2>
+      {emailCookieMode && wallet.can_manage_admins && <EmailAdmins disabled={locked || !!issued || !!confirmTarget}/>}
       <p className="muted">邀请码和点数兑换码均为一次性，有效期 24 小时。每个代码只在签发成功后显示一次，请仅发送给预定的接收者。</p>
       <div className="points-wallet-owner-grid">
         {registrationAvailable&&<div className="points-wallet-owner-card"><h3>邀请码</h3><p className="muted">{emailCookieMode?'仅供一位新用户完成邮箱内测注册。签发后可查看有效期。':'供新用户注册时使用，不可兑换点数。'}</p><button className="button outline" type="button" onClick={()=>void ownerAction('invite')} disabled={locked || !!issued || !!confirmTarget || !!ownerUnknown.invite}>{ownerBusy==='invite'?'正在签发…':'签发邀请码'}</button></div>}
@@ -258,7 +340,7 @@ export function PointsWallet({touch,onUnavailable,registrationAvailable=false}:{
       <div className="points-wallet-owner-card">
         <h3>撤销受邀账号</h3><p className="muted">仅适用于通过邀请码注册的用户。撤销后现有会话失效，且该账号不能再登录。</p>
         <form className="points-wallet-form" onSubmit={e=>{e.preventDefault();if (!write.current&&!locked&&!issued&&!ownerUnknown.revoke) {setOwnerNotice(null);setConfirmTarget(target.trim());}}}>
-          <label>用户名<input value={target} onChange={e=>setTarget(e.target.value)} autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={3} maxLength={32} pattern="[a-z0-9][a-z0-9_.\-]{2,31}" disabled={locked || !!confirmTarget || !!issued || !!ownerUnknown.revoke} required/></label>
+          <label>用户名<input value={target} onChange={e=>setTarget(e.target.value)} autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={3} maxLength={emailCookieMode?55:32} pattern={emailCookieMode?'member_[a-f0-9]{48}':'[a-z0-9][a-z0-9_.\\-]{2,31}'} disabled={locked || !!confirmTarget || !!issued || !!ownerUnknown.revoke} required/></label>
           <button className="button outline" disabled={locked || !!issued || !!confirmTarget || !!ownerUnknown.revoke || !target}>检查撤销对象</button>
         </form>
         {confirmTarget&&<div className="points-wallet-confirm" role="group" aria-label="确认撤销账号"><p>确定撤销 <strong>{confirmTarget}</strong> 的访问权限？此操作无法在此处撤回。</p><div className="points-wallet-actions"><button className="button outline points-wallet-danger" type="button" onClick={()=>void ownerAction('revoke')} disabled={locked}>{ownerBusy==='revoke'?'正在撤销…':'确认撤销'}</button><button className="button outline" type="button" onClick={()=>setConfirmTarget('')} disabled={ownerBusy==='revoke'}>取消</button></div></div>}

@@ -27,7 +27,7 @@ Core 管理应用及内置版本、租户实例、任务、账本和内部运行
 
 `CORE_AUTH_MODE=email-cookie` 要求 `CORE_MODE=private`、独立 PostgreSQL 数据库 `aetherhub_v2` 和精确的 HTTPS `PLATFORM_ORIGIN`。本地入口为 `https://127.0.0.2:56443`。选择 `CORE_EMAIL_DELIVERY=local-smtp` 时，`CORE_EMAIL_LOCAL_SMTP` 必须是字面的环回 IP 与端口。发信网关与 Core 共用 `CORE_EMAIL_GATEWAY_TRUST_FILE` 中的密钥，Core 使用另一份 `CORE_EMAIL_CODE_KEY_FILE` 校验验证码。两个变量均指向受保护密钥文件的绝对路径。
 
-`CORE_PUBLIC_REGISTRATION` 默认关闭。设为 `1` 后，首次注册必须在验证邮箱时核销一次性邀请码并领取 30 点。已绑定身份可免邀登录。只有配置为 `CORE_WALLET_OWNER_USERNAME` 且已完成邮箱绑定的管理员可以从原钱包接口签发 24 小时邀请码。关闭注册时仅向已绑定邮箱投递，两种邮箱均返回相同的 202 和冷却时间。`CORE_EMAIL_HOURLY_LIMIT` 默认为单邮箱每小时五次。Cookie 会话滑动有效期为七天，最晚在首次登录后 30 天过期。旧密码登录、独立注册和平台聊天写入在此模式关闭。错误码和响应示例见 [集成契约](../../contracts/integration.md)。
+`CORE_PUBLIC_REGISTRATION` 默认关闭。设为 `1` 后，首次注册必须在验证邮箱时核销一次性邀请码并领取 30 点。已绑定身份可免邀登录。配置为 `CORE_WALLET_OWNER_USERNAME` 的已绑定主管理员和受委派的邮箱管理员可以签发 24 小时邀请码。关闭注册时仅向已绑定邮箱投递，两种邮箱均返回相同的 202 和冷却时间。`CORE_EMAIL_HOURLY_LIMIT` 默认为单邮箱每小时五次。Cookie 会话滑动有效期为七天，最晚在首次登录后 30 天过期。旧密码登录、独立注册和平台聊天写入在此模式关闭。错误码和响应示例见 [集成契约](../../contracts/integration.md)。
 
 | 邮件配置 | 部署条件 |
 | --- | --- |

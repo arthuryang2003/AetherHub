@@ -24,9 +24,10 @@ var registrationUsername = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{2,31}$`)
 type registeredAccount struct {
 	account
 	CreatedAt, RevokedAt time.Time
-	SelfRegistered       bool  `json:",omitempty"`
-	EmailInviteAccepted  bool  `json:"email_invite_accepted,omitempty"`
-	CredentialVersion    int64 `json:"credential_version,omitempty"`
+	SelfRegistered       bool       `json:",omitempty"`
+	EmailInviteAccepted  bool       `json:"email_invite_accepted,omitempty"`
+	EmailAdminSince      *time.Time `json:"email_admin_since,omitempty"`
+	CredentialVersion    int64      `json:"credential_version,omitempty"`
 }
 
 func loadWalletAccess(a *accountSet, public bool) (*walletConfig, bool, error) {
@@ -212,11 +213,14 @@ func (a *API) registrationNameAvailable(s *State, user string) bool {
 }
 func (a *API) validSignupInvite(s *State, codeKey string, at time.Time) bool {
 	invite, ok := s.WalletCodes[codeKey]
-	return ok && a.availableInvite(invite, at)
+	return ok && a.availableInvite(invite, s.Registered[invite.IssuedBy], at)
 }
 
-func (a *API) availableInvite(invite walletCode, at time.Time) bool {
-	return a.Wallet != nil && invite.Kind == walletCodeInvite && invite.IssuedBy == a.Wallet.owner && invite.UsedAt.IsZero() && at.Before(invite.ExpiresAt)
+func (a *API) availableInvite(invite walletCode, issuer registeredAccount, at time.Time) bool {
+	if a.Wallet == nil || invite.Kind != walletCodeInvite || !invite.UsedAt.IsZero() || !at.Before(invite.ExpiresAt) {
+		return false
+	}
+	return invite.IssuedBy == a.Wallet.owner || (a.emailAdmin(issuer) && !invite.IssuedAt.Before(*issuer.EmailAdminSince))
 }
 
 func consumeSignupInvite(s *State, codeKey, username, tenant string, at time.Time) {
@@ -225,13 +229,8 @@ func consumeSignupInvite(s *State, codeKey, username, tenant string, at time.Tim
 	s.WalletCodes[codeKey] = invite
 }
 func (a *API) revokeRegistered(c *gin.Context) {
-	user := c.GetString(usernameKey)
-	if a.Wallet == nil || a.PrivateAccounts == nil || a.Wallet.owner != user {
-		respondError(c, problem(403, "owner_required", "This action requires the configured owner"))
-		return
-	}
-	if _, ok := a.PrivateAccounts.users[user]; !ok {
-		respondError(c, missing())
+	if !a.mayAdminister(c) {
+		respondError(c, problem(403, "owner_required", "Administrator access required"))
 		return
 	}
 	if !readJSON(c, &struct{}{}, 64) {
@@ -243,10 +242,16 @@ func (a *API) revokeRegistered(c *gin.Context) {
 		if err := a.checkStoredActor(c, s); err != nil {
 			return err
 		}
+		if !a.administers(c, s) {
+			return problem(403, "owner_required", "Administrator access required")
+		}
 		name := c.Param("username")
 		entry, ok := s.Registered[name]
 		if !ok {
 			return missing()
+		}
+		if a.emailAdmin(entry) {
+			return problem(403, "protected_admin", "Remove administrator privileges before revoking an account")
 		}
 		if entry.RevokedAt.IsZero() {
 			entry.RevokedAt = a.Engine.now()

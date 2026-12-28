@@ -127,6 +127,8 @@ func (a *API) Handler() http.Handler {
 	secured.GET("/session", a.getSession)
 	if a.emailMode() {
 		secured.POST("/session/refresh", a.refreshEmailSession)
+		secured.GET("/owner/email-admins", a.listEmailAdmins)
+		secured.POST("/owner/email-admins", a.changeEmailAdmin)
 	}
 	secured.GET("/instances", a.listInstances)
 	secured.POST("/instances", a.createInstance)
@@ -283,6 +285,9 @@ func (a *API) auth(c *gin.Context) {
 				return nil
 			}
 			tenant, username = sess.Tenant, sess.Username
+			if admin := s.Registered[username]; a.emailAdmin(admin) && admin.Tenant == tenant {
+				c.Set(emailAdminKey, true)
+			}
 			return nil
 		}
 		ctx := c.Request.Context()

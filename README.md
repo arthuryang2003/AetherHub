@@ -1,5 +1,7 @@
 # AetherHub｜2.0 本地离线候选
 
+上海 IP 内测的当前分支、验证方法与回退版本见 [Agent 接手指南](docs/ip-handoff.md)。
+
 上海公网 IP 内测使用独立数据库和 Windows 客户端。首页点「登录 / 注册」，新用户填邮箱和一次性邀请码，已有账号只填邮箱。见 [IP 内测说明](deploy/v2/README.md#公网-ip-内测)。普通域名客户端不会自动切换入口。
 
 **文档入口：** [开发规范](AGENTS.md) · [产品定义](PROJECT.md) · [系统架构](ARCHITECTURE.md) · [当前进度](PROGRESS.md) · [文档索引](docs/README.md)

@@ -79,9 +79,12 @@ func (p *PGStore) reserveEmailChallenge(ctx context.Context, ch *emailChallenge,
 		delivery := "pending"
 		if ch.inviteKey != "" {
 			var invite walletCode
-			err := tx.QueryRow(ctx, `SELECT details FROM core_wallet_codes WHERE namespace=$1 AND code_hash=$2`,
-				p.namespace, ch.inviteKey).Scan(&invite)
-			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !a.availableInvite(invite, ch.created)) {
+			var issuer registeredAccount
+			err := tx.QueryRow(ctx, `SELECT w.details, COALESCE(r.details, '{}'::jsonb)
+				FROM core_wallet_codes w LEFT JOIN core_registered_accounts r
+				ON r.namespace=w.namespace AND r.username=w.details->>'IssuedBy'
+				WHERE w.namespace=$1 AND w.code_hash=$2`, p.namespace, ch.inviteKey).Scan(&invite, &issuer)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !a.availableInvite(invite, issuer, ch.created)) {
 				return invalidEmailInvite()
 			}
 			if err != nil {

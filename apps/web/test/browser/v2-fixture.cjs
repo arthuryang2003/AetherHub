@@ -37,6 +37,7 @@ function fixture() {
   const calls = [];
   const sessions = new Map();
   const challenges = new Map();
+  const delegated = new Set();
   const accounts = new Map([[ownerEmail, {tenant: 'fixture_owner', name: '夹具管理员', balance: 30, ledger: [], owner: true,
     runs: new Map(), instances: []}]]);
   const invites = new Map([[inviteA, Infinity], [inviteB, Infinity], [invitationExpired, 0]]);
@@ -227,10 +228,22 @@ function fixture() {
         precision: precision(account),
         items_minor: account.ledger.map(({type, run_id, at, amount_points}) =>
           ({type, run_id, at, amount_minor: amount_points * 100, unit: 'point_minor'})),
-        can_issue_codes: !!account.owner,
+        can_issue_codes: !!account.owner || delegated.has(account),
+        can_manage_admins: !!account.owner,
       });
+      if (path === '/api/owner/email-admins') {
+        if (!account.owner) return deny(403, 'owner_required');
+        if (method === 'GET') return answer(200, {admins: [...accounts.keys()].filter(address => delegated.has(accounts.get(address)))});
+        assert.equal(method, 'POST');
+        const target = accounts.get(data.email);
+        if (!target || target.owner) return deny(409, 'admin_target_unavailable');
+        if (data.action === 'grant') delegated.add(target);
+        else if (data.action === 'remove') delegated.delete(target);
+        else return deny(400, 'invalid_admin_request');
+        return answer(200, {admin: delegated.has(target)});
+      }
       if (path === '/api/owner/invites') {
-        if (!account.owner) return deny(403, 'wallet_owner_required');
+        if (!account.owner && !delegated.has(account)) return deny(403, 'wallet_owner_required');
         if (!flags.registration) return deny(503, 'registration_unavailable');
         assert.deepEqual(data, {});
         const code = id('inv');

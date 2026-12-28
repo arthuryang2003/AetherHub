@@ -4,6 +4,8 @@
 .points-wallet-balances>.panel:first-child dd{color:var(--lime)}
 .points-wallet .points-wallet-panel{display:grid;gap:12px;margin-bottom:14px}
 .points-wallet-panel h2{display:flex;align-items:center;gap:8px}
+.points-wallet .email-admin-row{width:100%;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
+.points-wallet .email-admin-row span{min-width:0;max-width:100%}
 .points-wallet-head,.points-wallet-actions,.points-wallet-form{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
 .points-wallet-head{justify-content:space-between;align-items:center}
 .points-wallet-form>label,.points-wallet-owner-card>label{display:grid;gap:5px;min-width:0;color:var(--muted)}

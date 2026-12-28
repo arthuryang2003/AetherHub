@@ -50,7 +50,9 @@
 |---|---|
 | POST /auth/email/start | `{"email":"alex@example.test"}` → 202 `{"challenge_id":"ech_…","expires_in":600,"resend_after":60,"delivery":"accepted"}`。IP 邀请内测允许附带 `invite_code`，开放注册时预检无效返回 400 `invalid_invite`。该模式未填邀请或任一模式关闭注册时仅向已绑定邮箱发信，统一返回 202 与 `delivery:"accepted"`。同步发信超时返回 `delivery:"unknown"`，保留挑战与冷却。明确失败为 503 `email_unavailable`，限流为 429 `email_rate_limited` 加 `Retry-After`。 |
 | POST /auth/email/verify | `{"challenge_id":"ech_…","email":"alex@example.test","code":"012345","invite_code":"inv_…"}` → 200 会话及 `new_account`。首次建号须开放注册并核销有效邀请码，同事务赠送 30 点。既有身份免填邀请码，提交了也不消耗。正确邮箱码对应的邀请码缺失、无效、过期或已用时返回 400 `invite_required` 或 `invalid_invite`，可在原验证码有效期内限速补填。验证码自身错误或失效为 400 `invalid_code` / `code_expired`，已核销为 409 `challenge_used`。 |
-| POST /owner/invites | 开放注册时，配置的管理员用同源会话提交 `{}`，201 返回 `{code,expires_at}`。邀请码有效期 24 小时，只可注册一次。 |
+| POST /owner/invites | 开放注册时，主管理员或已授权的邮箱管理员用同源会话提交 `{}`，201 返回 `{code,expires_at}`。邀请码有效期 24 小时，只可注册一次。 |
+| GET /owner/email-admins | 仅邮箱模式的主管理员，返回 `{admins:[...邮箱地址]}`，不含主管理员。 |
+| POST /owner/email-admins | 仅邮箱模式的主管理员。提交 `{email,action}`，操作为 `grant` 或 `remove`。仅可管理已验证的有效受邀账号，返回 `{admin:boolean}`。 |
 | GET /session / POST /session/refresh / DELETE /session | 读取和空请求体续期均返回含 `expires_at` 的会话。续期复用凭据并同步媒体到期时间，注销返回 204。 |
 | POST /assist/recommend | `{"query":"数字人试播"}` → 200 `{"match":"exact","candidates":[{"app_id":"livetalking","reason":"适合数字人试播","prefill":{"product":"","script":""}}]}`。最多三个候选，`none` 返回空数组，上游异常为 503 `recommendation_unavailable`。 |
 | GET /runs?limit=20&cursor=… | 返回 `{"items":[...],"next_cursor":null}`。有下一页时返回账户绑定的字符串游标，按 `updated_at` 降序和 `id` 升序排列。无效游标或参数为 400 `invalid_pagination`。 |
